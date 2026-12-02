@@ -3,6 +3,7 @@ using Microsoft.Build.Locator;
 
 const string usage = """
     Usage: Formatter <solution.sln|solution.slnx> [--remove-eligible-braces]
+           Formatter <project.csproj> [<project.csproj> ...] [--remove-eligible-braces]
            Formatter [--remove-eligible-braces] < input.cs
     """;
 if (args is ["--help"] or ["-h"])
@@ -12,12 +13,15 @@ if (args is ["--help"] or ["-h"])
 }
 
 string? solutionPath = null;
+var projectPaths = new List<string>();
 bool removeEligibleBraces = false;
 foreach (var arg in args)
 {
     if (arg == "--remove-eligible-braces" && !removeEligibleBraces)
         removeEligibleBraces = true;
-    else if (solutionPath is null && (arg.EndsWith(".sln", StringComparison.OrdinalIgnoreCase)
+    else if (solutionPath is null && arg.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase))
+        projectPaths.Add(arg);
+    else if (solutionPath is null && projectPaths.Count == 0 && (arg.EndsWith(".sln", StringComparison.OrdinalIgnoreCase)
         || arg.EndsWith(".slnx", StringComparison.OrdinalIgnoreCase)))
         solutionPath = arg;
     else
@@ -27,7 +31,7 @@ foreach (var arg in args)
     }
 }
 
-if (solutionPath is null)
+if (solutionPath is null && projectPaths.Count == 0)
 {
     Console.Write(CSharpFormatter.Format(Console.In.ReadToEnd(), removeEligibleBraces));
     return 0;
@@ -35,17 +39,13 @@ if (solutionPath is null)
 
 try
 {
-    solutionPath = Path.GetFullPath(solutionPath);
-    if (!File.Exists(solutionPath))
-        throw new FileNotFoundException($"Solution file does not exist: {solutionPath}");
-
     MSBuildLocator.RegisterDefaults();
-    var (changed, total) = SolutionFormatter.Format(solutionPath, removeEligibleBraces);
+    var (changed, total) = SolutionFormatter.Format(solutionPath, projectPaths, removeEligibleBraces);
     Console.WriteLine($"Formatted {changed} of {total} C# files.");
     return 0;
 }
 catch (Exception e)
 {
-    Console.Error.WriteLine($"{solutionPath}: {e.Message}");
+    Console.Error.WriteLine(e.Message);
     return 1;
 }

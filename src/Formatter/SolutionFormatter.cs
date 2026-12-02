@@ -9,16 +9,60 @@ internal static class SolutionFormatter
 {
     private sealed record SourceContext(CSharpParseOptions ParseOptions, int CodePage);
 
-    public static (int Changed, int Total) Format(string solutionPath, bool removeEligibleBraces)
+    public static (int Changed, int Total) Format(string? solutionPath, IReadOnlyList<string> projectPaths, bool removeEligibleBraces)
     {
         Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
-        var solution = SolutionFile.Parse(solutionPath);
-        var solutionDir = Path.GetDirectoryName(solutionPath)!;
-        var configuration = solution.GetDefaultConfigurationName() + "|" + solution.GetDefaultPlatformName();
         using var projects = new ProjectCollection();
         var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
         var files = new Dictionary<string, HashSet<SourceContext>>(comparer);
 
+        if (solutionPath is null)
+        {
+            foreach (var path in projectPaths.Select(path => Path.GetFullPath(path)).Distinct(comparer))
+                CollectProject(path, []);
+        }
+        else
+        {
+            foreach (var (path, properties) in GetSolutionProjects(Path.GetFullPath(solutionPath)))
+                CollectProject(path, properties);
+        }
+
+        int changed = 0;
+        int total = 0;
+        foreach (var (path, options) in files)
+        {
+            var result = FormatFile(path, options, removeEligibleBraces);
+            if (result is null)
+                continue;
+            total++;
+            if (result.Value)
+                changed++;
+        }
+        return (changed, total);
+
+        void CollectProject(string path, Dictionary<string, string> properties)
+        {
+            var project = projects.LoadProject(path, properties, null);
+            var frameworks = project.GetPropertyValue("TargetFrameworks").Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (frameworks.Length == 0)
+                Collect(project, files);
+            foreach (var framework in frameworks)
+            {
+                properties["TargetFramework"] = framework;
+                Collect(projects.LoadProject(path, properties, null), files);
+            }
+            projects.UnloadAllProjects();
+        }
+    }
+
+    private static IEnumerable<(string Path, Dictionary<string, string> Properties)> GetSolutionProjects(string solutionPath)
+    {
+        if (!File.Exists(solutionPath))
+            throw new FileNotFoundException($"Solution file does not exist: {solutionPath}");
+
+        var solution = SolutionFile.Parse(solutionPath);
+        var solutionDir = Path.GetDirectoryName(solutionPath)!;
+        var configuration = solution.GetDefaultConfigurationName() + "|" + solution.GetDefaultPlatformName();
         foreach (var entry in solution.ProjectsInOrder)
         {
             if (entry.ProjectType == SolutionProjectType.SolutionFolder
@@ -38,31 +82,8 @@ internal static class SolutionFormatter
                 properties["Configuration"] = mapping.ConfigurationName;
                 properties["Platform"] = mapping.PlatformName;
             }
-
-            var project = projects.LoadProject(entry.AbsolutePath, properties, null);
-            var frameworks = project.GetPropertyValue("TargetFrameworks").Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            if (frameworks.Length == 0)
-                Collect(project, files);
-            foreach (var framework in frameworks)
-            {
-                properties["TargetFramework"] = framework;
-                Collect(projects.LoadProject(entry.AbsolutePath, properties, null), files);
-            }
-            projects.UnloadAllProjects();
+            yield return (entry.AbsolutePath, properties);
         }
-
-        int changed = 0;
-        int total = 0;
-        foreach (var (path, options) in files)
-        {
-            var result = FormatFile(path, options, removeEligibleBraces);
-            if (result is null)
-                continue;
-            total++;
-            if (result.Value)
-                changed++;
-        }
-        return (changed, total);
     }
 
     private static void Collect(Project project, Dictionary<string, HashSet<SourceContext>> files)

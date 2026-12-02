@@ -32,8 +32,10 @@ public class SolutionFormattingTests
         Assert.Equal(prefix + "if (ready)\n    Go();", CSharpFormatter.Format(prefix + "if (ready) Go();"));
     }
 
-    [Fact]
-    public async Task FormatsSolutionMembersAndSharedSourcesInTheirProjectContexts()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task FormatsSelectedProjectsAndSharedSourcesInTheirProjectContexts(bool useSolution)
     {
         var directory = Directory.CreateTempSubdirectory("formatter solution ");
         try
@@ -57,7 +59,7 @@ public class SolutionFormattingTests
                     <Project Sdk="Microsoft.NET.Sdk">
                       <PropertyGroup>
                         <TargetFrameworks>net9.0;net10.0</TargetFrameworks>
-                        <NuGetPackageRoot>$(SolutionDir)packages</NuGetPackageRoot>
+                        <NuGetPackageRoot>{{(useSolution ? "$(SolutionDir)packages" : "$(MSBuildProjectDirectory)/../packages")}}</NuGetPackageRoot>
                         <DefineConstants>$(DefineConstants);{{name}}</DefineConstants>
                       </PropertyGroup>
                       <ItemGroup>
@@ -78,7 +80,8 @@ public class SolutionFormattingTests
             var generatedTimestamp = File.GetLastWriteTimeUtc(generated);
             var generatedBytes = File.ReadAllBytes(generated);
 
-            Assert.Equal("Formatted 3 of 3 C# files.", await Run(solution));
+            string[] inputs = useSolution ? [solution] : [Path.Combine(root, "A", "A.csproj"), Path.Combine(root, "B", "B.csproj")];
+            Assert.Equal("Formatted 3 of 3 C# files.", await Run(inputs));
             Assert.Equal(generatedTimestamp, File.GetLastWriteTimeUtc(generated));
             Assert.Equal(generatedBytes, File.ReadAllBytes(generated));
             Assert.Equal("#if A && NET9_0\nwhile (a)\n    A();\n#endif\n#if B && NET10_0\nwhile (b)\n    B();\n#endif\n", File.ReadAllText(shared));
@@ -93,7 +96,7 @@ public class SolutionFormattingTests
             Assert.Equal(input, File.ReadAllText(packageSource));
 
             var modified = File.GetLastWriteTimeUtc(shared);
-            Assert.Equal("Formatted 0 of 3 C# files.", await Run(solution));
+            Assert.Equal("Formatted 0 of 3 C# files.", await Run(inputs));
             Assert.Equal(modified, File.GetLastWriteTimeUtc(shared));
         }
         finally
@@ -102,14 +105,16 @@ public class SolutionFormattingTests
         }
     }
 
-    private static async Task<string> Run(string solution)
+    private static async Task<string> Run(string[] inputs)
     {
         var start = new ProcessStartInfo("dotnet")
         {
-            ArgumentList = { typeof(CSharpFormatter).Assembly.Location, solution, "--remove-eligible-braces" },
+            ArgumentList = { typeof(CSharpFormatter).Assembly.Location, "--remove-eligible-braces" },
             RedirectStandardOutput = true,
             RedirectStandardError = true
         };
+        foreach (var input in inputs)
+            start.ArgumentList.Add(input);
         using var process = Process.Start(start)!;
         var output = process.StandardOutput.ReadToEndAsync();
         var errors = process.StandardError.ReadToEndAsync();
