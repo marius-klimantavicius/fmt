@@ -68,6 +68,56 @@ between it and each neighboring member. This includes nested classes, structs,
 interfaces, records, enums, and delegates. Consecutive single-line nested types
 can stay together.
 
+## Unused record deconstructors
+
+The formatter removes an explicit `Deconstruct(out ...)` from a record class
+or record struct when its only work is copying instance fields or properties
+into its outputs and the overload has no references in the analyzed source.
+Both individual assignments and tuple assignments qualify. Explicit calls,
+method groups, `nameof`, deconstruction assignments such as `var (x, y) = value`,
+`foreach` deconstruction, and positional patterns all count as references.
+Interface implementations and overrides are preserved.
+
+This cleanup runs by default. Pass the solution to include its consuming projects
+in the reference check. Project inputs cover the supplied projects and their
+dependencies across evaluated target frameworks. Standard input treats the
+supplied source as a standalone compilation. External callers and reflection
+are outside the scope of this check. If Roslyn cannot compile the input, the
+formatter keeps the methods and continues formatting.
+
+## Optional member ordering
+
+Pass `--order-members` to apply the built-in SMB layout to classes and record
+classes. The default preserves declaration order. The option works with a
+solution, project paths, or standard input and can be combined with
+`--remove-eligible-braces`.
+
+```sh
+dotnet run --no-build --project src/Formatter -- path/to/Example.slnx --order-members
+```
+
+Members are grouped in this order, preserving source order within each group.
+
+1. Delegates
+2. Constants
+3. Static readonly fields
+4. Private fields
+5. Internal and public fields
+6. Private properties
+7. Internal and public properties
+8. Constructors
+9. Public methods
+10. Internal methods
+11. Private methods
+12. Other members
+13. Nested types
+
+Nested classes follow the same layout independently. Classes marked with
+`StructLayout`, `ExtendedLayout`, `ComImport`, or `JetBrains.Annotations.NoReorder`
+keep their declaration order across partial declarations. Members containing
+preprocessor directives stay in place, and the formatter preserves the relative
+evaluation order of field, property, and event initializers.
+
 ## Expression line length
 
 Wrapped expressions are joined when the resulting physical line fits in 225
