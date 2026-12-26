@@ -19,6 +19,28 @@ public class ExpressionJoiningTests
     [InlineData("Run(() =>\n{\n    First();\n    Second();\n});", "Run(() =>\n{\n    First();\n    Second();\n});")]
     public void JoinsExpressionWhitespace(string source, string expected) => Check(source, expected);
 
+    [Theory]
+    [InlineData("ready\n    ? A()\n    : B()")]
+    [InlineData("ready ?\n    A() :\n    B()")]
+    [InlineData("ready ?\n    A()\n    : B()")]
+    [InlineData("ready\r\n\t? A() :\r\n\tB()")]
+    public void PreservesTernaryWithOneOperandPerLine(string conditional)
+    {
+        var source = "var x = " + conditional + ";";
+        Check(source, source);
+        var nested = "return Wrap(" + conditional + ");";
+        Check(nested, nested);
+    }
+
+    [Theory]
+    [InlineData("Is(\n    ready)\n    ? A(x)\n    : B(y)")]
+    [InlineData("Is(ready)\n    ? A(\n        x)\n    : B(y)")]
+    [InlineData("Is(ready) ?\n    A(x) :\n    B(\n        y)")]
+    [InlineData("Is(ready) ? A(x)\n    : B(y)")]
+    [InlineData("Is(ready)\n    ? A(x) : B(y)")]
+    public void AppliesNormalJoiningWhenTernaryOperandsWrapOrShareALine(string conditional) =>
+        Check("var x = " + conditional + ";", "var x = Is(ready) ? A(x) : B(y);");
+
     [Fact]
     public void PreservesOneLockElementPropertyPerLine()
     {

@@ -15,10 +15,6 @@ internal sealed class RecordDeconstructorRule
     private readonly HashSet<(string Path, int Position)> activeUses = [];
     private readonly HashSet<(string Path, int Position, int Arity)> inactiveUses = [];
 
-    private static readonly Lazy<MetadataReference[]> RuntimeReferences = new(() =>
-        ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator)
-            .Select(path => (MetadataReference)MetadataReference.CreateFromFile(path)).ToArray());
-
     private static bool MayDeclare(string source) =>
         source.Contains("Deconstruct", StringComparison.Ordinal) || source.Contains("\\u", StringComparison.Ordinal) || source.Contains("\\U", StringComparison.Ordinal);
 
@@ -36,7 +32,7 @@ internal sealed class RecordDeconstructorRule
             return source;
 
         var output = root.Members.Any(member => member is GlobalStatementSyntax) ? OutputKind.ConsoleApplication : OutputKind.DynamicallyLinkedLibrary;
-        var compilation = CSharpCompilation.Create("Input", [tree], RuntimeReferences.Value, new CSharpCompilationOptions(output, allowUnsafe: true));
+        var compilation = CSharpCompilation.Create("Input", [tree], CSharpFormatter.RuntimeReferences.Value, new CSharpCompilationOptions(output, allowUnsafe: true));
         var rule = new RecordDeconstructorRule();
         return rule.Inspect(compilation) is null ? rule.Apply("", source) : source;
     }
@@ -232,7 +228,7 @@ internal sealed class RecordDeconstructorRule
         return TextSpan.FromBounds(Math.Min(start, method.SpanStart), end);
     }
 
-    public string Apply(string path, string source)
+    public string Apply(string path, string source, FormattingStatistics? statistics = null)
     {
         if (!candidates.TryGetValue(path, out var file))
             return source;
@@ -250,7 +246,8 @@ internal sealed class RecordDeconstructorRule
         var removals = file.GroupBy(candidate => candidate.IdentifierStart)
             .Where(group => group.All(candidate => !referenced.Contains(candidate.Method) && !unknown.Contains(candidate.Arity)
                 && candidate.Removal == group.First().Removal))
-            .OrderBy(group => group.Key).Select(group => new TextChange(group.First().Removal, ""));
+            .OrderBy(group => group.Key).Select(group => new TextChange(group.First().Removal, "")).ToArray();
+        statistics?.Add("deconstructors removed", removals.Length);
         return original.WithChanges(removals).ToString();
     }
 }

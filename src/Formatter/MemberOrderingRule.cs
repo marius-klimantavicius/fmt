@@ -4,27 +4,33 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace Formatter;
 
+public enum MemberOrdering
+{
+    None, All, Properties
+}
+
 internal static class MemberOrderingRule
 {
     // Entry order from the SMB CSharpFileLayoutPatterns setting.
     private enum Group
     {
         Delegate, Constant, StaticReadonlyField, PrivateField, InternalOrPublicField,
-        PrivateProperty, InternalOrPublicProperty, Constructor, PublicMethod, InternalMethod,
+        PrivateProperty, InternalOrPublicProperty, Constructor, Finalizer, Dispose, PublicMethod, InternalMethod,
         PrivateMethod, Other, NestedType
     }
 
-    public static SyntaxTree Apply(SyntaxTree tree, HashSet<string>? fixedTypes)
+    public static SyntaxTree Apply(SyntaxTree tree, HashSet<string>? fixedTypes, MemberOrdering ordering, FormattingStatistics? statistics)
     {
         var root = tree.GetCompilationUnitRoot();
         fixedTypes ??= FixedOrderTypes.Collect([root]);
-        var classes = FixedOrderTypes.Classes(root).Where(type => type.Members.Count > 1 && !type.ContainsDiagnostics
-            && (fixedTypes.Count == 0 || !fixedTypes.Contains(FixedOrderTypes.Name(type))));
-        var ordered = root.ReplaceNodes(classes, (_, rewritten) => OrderMembers(rewritten));
+        bool CanOrder(TypeDeclarationSyntax type) => type.Members.Count > 1 && !type.ContainsDiagnostics
+            && (ordering == MemberOrdering.Properties || !type.IsKind(SyntaxKind.RecordStructDeclaration))
+            && (fixedTypes.Count == 0 || !fixedTypes.Contains(FixedOrderTypes.Name(type)));
+        var ordered = root.ReplaceNodes(FixedOrderTypes.ClassesAndRecords(root).Where(CanOrder), (_, rewritten) => OrderMembers(rewritten, ordering, statistics));
         return ordered == root ? tree : tree.WithChangedText(ordered.GetText(tree.Encoding));
     }
 
-    private static TypeDeclarationSyntax OrderMembers(TypeDeclarationSyntax type)
+    private static TypeDeclarationSyntax OrderMembers(TypeDeclarationSyntax type, MemberOrdering ordering, FormattingStatistics? statistics)
     {
         var members = type.Members.ToArray();
         bool changed = false;
@@ -37,18 +43,76 @@ internal static class MemberOrderingRule
             if (end - start > 1)
             {
                 var run = members[start..end];
-                var ordered = OrderRun(run);
-                for (int i = 0; i < run.Length; i++)
+                var ordered = ordering == MemberOrdering.Properties ? OrderProperties(run) : OrderRun(run);
+                if (!ordered.SequenceEqual(run))
                 {
-                    if (ordered[i] == run[i])
-                        continue;
-                    members[start + i] = MoveToSlot(ordered[i], run[i]);
+                    bool keepGaps = run.Any(member => member is PropertyDeclarationSyntax);
+                    for (int i = 0; i < run.Length; i++)
+                    {
+                        // A gap belongs to the following declaration. Its first newline
+                        // usually lives on the preceding token, even when that token stays behind.
+                        var leading = keepGaps && i > 0 ? ordered[i].GetLeadingTrivia() : run[i].GetLeadingTrivia();
+                        var trailing = keepGaps && i + 1 < run.Length
+                            ? ordered[i + 1].GetFirstToken().GetPreviousToken().TrailingTrivia : run[i].GetTrailingTrivia();
+                        members[start + i] = MoveToSlot(ordered[i], leading, trailing);
+                    }
                     changed = true;
                 }
             }
             start = end + 1;
         }
+        if (changed)
+            statistics?.Add("types with members reordered");
         return changed ? type.WithMembers(SyntaxFactory.List(members)) : type;
+    }
+
+    private static MemberDeclarationSyntax[] OrderProperties(MemberDeclarationSyntax[] members)
+    {
+        if (!members.Any(member => member is PropertyDeclarationSyntax))
+            return members;
+        int anchor = Array.FindIndex(members, member => member is BaseMethodDeclarationSyntax);
+        if (anchor < 0)
+        {
+            int lastField = Array.FindLastIndex(members, member => member is FieldDeclarationSyntax);
+            if (lastField < 0)
+                return members;
+            anchor = lastField + 1;
+        }
+
+        // Gather properties toward the same gap from both sides, keeping their source order.
+        return [.. PropertiesLast(members.Take(anchor)), .. PropertiesLast(members.Skip(anchor).Reverse()).Reverse()];
+    }
+
+    private static IEnumerable<MemberDeclarationSyntax> PropertiesLast(IEnumerable<MemberDeclarationSyntax> members)
+    {
+        var properties = new List<PropertyDeclarationSyntax>();
+        int emitted = 0, staticInitializersEnd = 0, instanceInitializersEnd = 0;
+        foreach (var member in members)
+        {
+            if (member is PropertyDeclarationSyntax property)
+            {
+                properties.Add(property);
+                if (property.Initializer is not null)
+                {
+                    if (property.Modifiers.Any(SyntaxKind.StaticKeyword))
+                        staticInitializersEnd = properties.Count;
+                    else
+                        instanceInitializersEnd = properties.Count;
+                }
+                continue;
+            }
+
+            if (HasInitializer(member))
+            {
+                // Emit only the pending properties required to preserve initializer evaluation order.
+                int end = member.Modifiers.Any(SyntaxKind.StaticKeyword) ? staticInitializersEnd : instanceInitializersEnd;
+                while (emitted < end)
+                    yield return properties[emitted++];
+            }
+            yield return member;
+        }
+        while (emitted < properties.Count)
+            yield return properties[emitted++];
     }
 
     private static MemberDeclarationSyntax[] OrderRun(MemberDeclarationSyntax[] members)
@@ -92,6 +156,11 @@ internal static class MemberOrderingRule
             return Group.NestedType;
         if (member is ConstructorDeclarationSyntax)
             return Group.Constructor;
+        if (member is DestructorDeclarationSyntax)
+            return Group.Finalizer;
+        if (member is MethodDeclarationSyntax { TypeParameterList: null } method && !modifiers.Any(SyntaxKind.StaticKeyword)
+            && method.Identifier.ValueText is "Dispose" or "DisposeCore" or "DisposeAsync" or "DisposeAsyncCore")
+            return Group.Dispose;
         if (member is FieldDeclarationSyntax && modifiers.Any(SyntaxKind.ConstKeyword))
             return Group.Constant;
         if (member is FieldDeclarationSyntax && modifiers.Any(SyntaxKind.StaticKeyword) && modifiers.Any(SyntaxKind.ReadOnlyKeyword))
@@ -112,16 +181,16 @@ internal static class MemberOrderingRule
         };
     }
 
-    private static MemberDeclarationSyntax MoveToSlot(MemberDeclarationSyntax member, MemberDeclarationSyntax slot)
+    private static MemberDeclarationSyntax MoveToSlot(MemberDeclarationSyntax member, SyntaxTriviaList leadingSlot, SyntaxTriviaList trailingSlot)
     {
-        // Keep whitespace in the destination, but move documentation, comments and
-        // attributes with their declaration. A moved line comment still needs its newline.
-        var leading = slot.GetLeadingTrivia().TakeWhile(IsSpace).Concat(member.GetLeadingTrivia().SkipWhile(IsSpace));
+        // Replace only the outer whitespace. Comments and attributes travel with
+        // the declaration, and a trailing line comment must keep its newline.
+        var leading = leadingSlot.TakeWhile(IsSpace).Concat(member.GetLeadingTrivia().SkipWhile(IsSpace));
         var trailing = member.GetTrailingTrivia();
         int count = trailing.Count;
         while (count > 0 && IsSpace(trailing[count - 1]))
             count--;
-        var separator = slot.GetTrailingTrivia().Reverse().TakeWhile(IsSpace).Reverse().ToArray();
+        var separator = trailingSlot.Reverse().TakeWhile(IsSpace).Reverse().ToArray();
         if (count > 0 && trailing[count - 1].IsKind(SyntaxKind.SingleLineCommentTrivia)
             && !separator.Any(trivia => trivia.IsKind(SyntaxKind.EndOfLineTrivia)))
             separator = trailing.Skip(count).ToArray();

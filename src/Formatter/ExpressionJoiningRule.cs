@@ -17,12 +17,12 @@ internal sealed class ExpressionJoiningRule(SyntaxTree tree)
     private HashSet<int>? followedBySpace;
     private readonly Dictionary<SyntaxNode, bool> itemsOnSeparateLines = new();
 
-    public static SyntaxTree Apply(SyntaxTree tree, bool removeBraces)
+    public static SyntaxTree Apply(SyntaxTree tree, bool removeBraces, FormattingStatistics? statistics)
     {
         var rule = new ExpressionJoiningRule(tree);
         var changes = rule.Joins(rule.ExpressionSpans(), NormalWidth);
         if (changes.Count > 0)
-            return rule.ApplyChecked(changes);
+            return rule.ApplyChecked(changes, statistics);
 
         changes = rule.Joins(BracingRule.ExpressionLines(tree, removeBraces), UnbracedWidth);
         if (changes.Count == 0)
@@ -44,7 +44,10 @@ internal sealed class ExpressionJoiningRule(SyntaxTree tree)
         if (accepted.Count == 0)
             return tree;
         var result = tree.WithChangedText(rule.text.WithChanges(accepted));
-        return tree.IsEquivalentTo(result) ? result : tree;
+        if (!tree.IsEquivalentTo(result))
+            return tree;
+        statistics?.Add("expression joins", accepted.Count);
+        return result;
     }
 
     private IEnumerable<ExpressionLine> ExpressionSpans()
@@ -251,7 +254,7 @@ internal sealed class ExpressionJoiningRule(SyntaxTree tree)
                 return null;
             bool sameLine = text.Lines.IndexOf(token.Span.End) == text.Lines.IndexOf(next.SpanStart);
             if (!sameLine && (PreservesListBreak(token, beforeToken: false) || PreservesListBreak(next, beforeToken: true)
-                || PreservesWhenBreak(token)))
+                || PreservesWhenBreak(token) || PreservesConditionalBreak(token) || PreservesConditionalBreak(next)))
                 return null;
             bool normalize = !sameLine || IsOperator(token) || IsOperator(next);
             if (normalize)
@@ -276,6 +279,22 @@ internal sealed class ExpressionJoiningRule(SyntaxTree tree)
         }
         string joined = builder.ToString();
         return Columns(text.ToString(suffix), Columns(joined, prefixColumns)) <= limit ? joined : null;
+    }
+
+    private bool PreservesConditionalBreak(SyntaxToken token)
+    {
+        // The two operator tokens are the conditional's only direct token children.
+        // Check both sides of each gap so either operator placement is preserved.
+        if (token.Parent is not ConditionalExpressionSyntax conditional)
+            return false;
+        var lines = text.Lines;
+        int condition = lines.IndexOf(conditional.Condition.SpanStart);
+        int whenTrue = lines.IndexOf(conditional.WhenTrue.SpanStart);
+        int whenFalse = lines.IndexOf(conditional.WhenFalse.SpanStart);
+        return condition < whenTrue && whenTrue < whenFalse
+            && condition == lines.IndexOf(conditional.Condition.Span.End)
+            && whenTrue == lines.IndexOf(conditional.WhenTrue.Span.End)
+            && whenFalse == lines.IndexOf(conditional.WhenFalse.Span.End);
     }
 
     private bool PreservesWhenBreak(SyntaxToken token)
@@ -359,13 +378,16 @@ internal sealed class ExpressionJoiningRule(SyntaxTree tree)
         return result;
     }
 
-    private SyntaxTree ApplyChecked(List<TextChange> changes)
+    private SyntaxTree ApplyChecked(List<TextChange> changes, FormattingStatistics? statistics)
     {
         if (changes.Count == 0)
             return tree;
         var result = tree.WithChangedText(text.WithChanges(changes));
         if (tree.IsEquivalentTo(result))
+        {
+            statistics?.Add("expression joins", changes.Count);
             return result;
+        }
 
         // Context-sensitive tokens (for example, raw interpolation delimiters) must
         // still parse identically. Keep independent edits if a join changes syntax.
@@ -374,7 +396,10 @@ internal sealed class ExpressionJoiningRule(SyntaxTree tree)
         {
             var trial = result.WithChangedText(result.GetText().WithChanges(change));
             if (result.IsEquivalentTo(trial))
+            {
                 result = trial;
+                statistics?.Add("expression joins");
+            }
         }
         return result;
     }

@@ -10,7 +10,7 @@ internal static class StatementSpacingRule
     public static SourceText BeforeVarGroups(SyntaxTree tree) =>
         Apply(tree, (previous, current) => IsVar(current) && !IsVar(previous));
 
-    public static SourceText AroundControlsAndNestedTypes(SyntaxTree tree)
+    public static SourceText AroundControlsAndMembers(SyntaxTree tree)
     {
         var lines = tree.GetText().Lines;
         return Apply(tree, (previous, current) => previous switch
@@ -20,7 +20,7 @@ internal static class StatementSpacingRule
             SwitchStatementSyntax or CheckedStatementSyntax or UnsafeStatementSyntax => true,
             LockStatementSyntax or FixedStatementSyntax or UsingStatementSyntax => HasBracedBody(previous),
             _ => false
-        }, formatControlsAndNestedTypes: true);
+        }, formatControlsAndMembers: true);
 
         bool IsCompactIf(StatementSyntax statement) =>
             statement is IfStatementSyntax { Else: null, Statement: not BlockSyntax }
@@ -49,7 +49,7 @@ internal static class StatementSpacingRule
         }
     }
 
-    private static SourceText Apply(SyntaxTree tree, Func<StatementSyntax, StatementSyntax, bool> needsSeparator, bool formatControlsAndNestedTypes = false)
+    private static SourceText Apply(SyntaxTree tree, Func<StatementSyntax, StatementSyntax, bool> needsSeparator, bool formatControlsAndMembers = false)
     {
         var root = tree.GetCompilationUnitRoot();
         var text = tree.GetText();
@@ -61,16 +61,36 @@ internal static class StatementSpacingRule
                 AddSeparators(block.Statements);
             else if (node is SwitchSectionSyntax section)
                 AddSeparators(section.Statements);
-            else if (formatControlsAndNestedTypes && node is SwitchStatementSyntax selection)
+            else if (formatControlsAndMembers && node is SwitchStatementSyntax selection)
             {
                 var lastMultiline = selection.Sections.LastOrDefault(section => section.Statements.Count > 0
                     && SpansLines(section.Statements[0].SpanStart, section.Statements[^1].Span.End));
                 if (lastMultiline is not null)
-                    AddBetweenSiblings(selection.Sections, section => section.SpanStart <= lastMultiline.SpanStart);
+                    for (int i = 1; i < selection.Sections.Count && selection.Sections[i - 1].SpanStart <= lastMultiline.SpanStart; i++)
+                        AddSiblingSeparator(selection.Sections[i - 1], selection.Sections[i]);
             }
-            else if (formatControlsAndNestedTypes && node is TypeDeclarationSyntax type)
-                AddBetweenSiblings(type.Members, member => member is BaseTypeDeclarationSyntax or DelegateDeclarationSyntax
-                    && SpansLines(member.SpanStart, member.Span.End));
+            else if (formatControlsAndMembers && node is TypeDeclarationSyntax type)
+            {
+                MemberDeclarationSyntax? previous = null;
+                bool separatePrevious = false;
+                foreach (var member in type.Members)
+                {
+                    bool separate = member switch
+                    {
+                        PropertyDeclarationSyntax => SpansLines(member.SpanStart, member.Span.End)
+                            || member.DescendantTrivia().Any(IsComment),
+                        MethodDeclarationSyntax when member.AttributeLists.Count > 0 => SpansLines(member.SpanStart, member.Span.End),
+                        BaseTypeDeclarationSyntax or DelegateDeclarationSyntax => SpansLines(member.SpanStart, member.Span.End),
+                        _ => false
+                    };
+                    if (previous is not null && (separatePrevious || separate
+                        || (previous is FieldDeclarationSyntax) != (member is FieldDeclarationSyntax)
+                        || (previous is PropertyDeclarationSyntax && member is BaseMethodDeclarationSyntax)))
+                        AddSiblingSeparator(previous, member);
+                    previous = member;
+                    separatePrevious = separate;
+                }
+            }
         }
         return text.WithChanges(changes);
 
@@ -83,9 +103,9 @@ internal static class StatementSpacingRule
                 bool separate = false;
                 if (previous is not null && !previous.ContainsDiagnostics && !current.ContainsDiagnostics)
                 {
-                    var commentGap = formatControlsAndNestedTypes ? BeforeLeadingComment(text, current) : null;
+                    var commentGap = formatControlsAndMembers ? BeforeLeadingComment(text, current) : null;
                     separate = commentGap.HasValue || needsSeparator(previous, current);
-                    if (!separate && formatControlsAndNestedTypes && current is TryStatementSyntax && beforePrevious is not null)
+                    if (!separate && formatControlsAndMembers && current is TryStatementSyntax && beforePrevious is not null)
                     {
                         // A possible insertion here means there is no existing blank line
                         // between the two preceding siblings, so both belong to the group.
@@ -102,16 +122,11 @@ internal static class StatementSpacingRule
 
         bool SpansLines(int start, int end) => text.Lines.IndexOf(start) != text.Lines.IndexOf(end);
 
-        void AddBetweenSiblings<T>(SyntaxList<T> siblings, Func<T, bool> needsSpace) where T : SyntaxNode
+        void AddSiblingSeparator(SyntaxNode previous, SyntaxNode next)
         {
-            for (int i = 1; i < siblings.Count; i++)
-            {
-                var previous = siblings[i - 1];
-                var next = siblings[i];
-                if (!previous.ContainsDiagnostics && !next.ContainsDiagnostics && (needsSpace(previous) || needsSpace(next))
-                    && Separator(text, previous, next) is { } change)
-                    changes.Add(change);
-            }
+            if (!previous.ContainsDiagnostics && !next.ContainsDiagnostics
+                && ((next is MemberDeclarationSyntax ? BeforeLeadingComment(text, next) : null) ?? Separator(text, previous, next)) is { } change)
+                changes.Add(change);
         }
     }
 
@@ -124,15 +139,14 @@ internal static class StatementSpacingRule
         _ => false
     };
 
-    private static TextChange? BeforeLeadingComment(SourceText text, StatementSyntax statement)
+    private static TextChange? BeforeLeadingComment(SourceText text, SyntaxNode current)
     {
         SyntaxTrivia? firstComment = null;
-        foreach (var trivia in statement.GetLeadingTrivia())
+        foreach (var trivia in current.GetLeadingTrivia())
         {
             if (trivia.IsDirective || trivia.IsKind(SyntaxKind.DisabledTextTrivia))
                 firstComment = null;
-            else if (trivia.Kind() is SyntaxKind.SingleLineCommentTrivia or SyntaxKind.MultiLineCommentTrivia
-                or SyntaxKind.SingleLineDocumentationCommentTrivia or SyntaxKind.MultiLineDocumentationCommentTrivia)
+            else if (IsComment(trivia))
                 firstComment ??= trivia;
         }
         if (firstComment is not { } comment)
@@ -146,6 +160,9 @@ internal static class StatementSpacingRule
             return null;
         return new(new TextSpan(line.Start, 0), LineBreak(text, precedingLine));
     }
+
+    private static bool IsComment(SyntaxTrivia trivia) => trivia.Kind() is SyntaxKind.SingleLineCommentTrivia or SyntaxKind.MultiLineCommentTrivia
+        or SyntaxKind.SingleLineDocumentationCommentTrivia or SyntaxKind.MultiLineDocumentationCommentTrivia;
 
     private static TextChange? Separator(SourceText text, SyntaxNode previous, SyntaxNode current)
     {

@@ -38,9 +38,10 @@ public class RecordDeconstructorTests
             }
             class C { void M(R r) { r.Deconstruct(out _); } }
             """.Replace("\n", "\r\n");
-        var actual = CSharpFormatter.Format(source);
+        Assert.Equal(source, CSharpFormatter.Format(source));
+        var actual = CSharpFormatter.Format(source, removeUnusedDeconstructors: true);
         Assert.Equal(expected, actual);
-        Assert.Equal(actual, CSharpFormatter.Format(actual));
+        Assert.Equal(actual, CSharpFormatter.Format(actual, removeUnusedDeconstructors: true));
     }
 
     [Theory]
@@ -59,7 +60,7 @@ public class RecordDeconstructorTests
     {
         string source = Pair + "\ndelegate void D(out int a, out int b);\nclass C { void M(Pair r) { " + use + " } }"
             + "\nrecord Unused(int X) { public void Deconstruct(out int x) => x = X; }";
-        var actual = CSharpFormatter.Format(source);
+        var actual = CSharpFormatter.Format(source, removeUnusedDeconstructors: true);
         Assert.Contains("public void Deconstruct(out int a, out int b)", actual);
         Assert.DoesNotContain("public void Deconstruct(out int x)", actual);
     }
@@ -71,19 +72,19 @@ public class RecordDeconstructorTests
     public void ProtectsPotentialUsesInInactiveBranches(string use)
     {
         string source = Pair + "\nclass C { void M(Pair r) {\n#if OPTIONAL\n" + use + "\n#endif\n} }";
-        Assert.Contains("public void Deconstruct(out int a, out int b)", CSharpFormatter.Format(source));
+        Assert.Contains("public void Deconstruct(out int a, out int b)", CSharpFormatter.Format(source, removeUnusedDeconstructors: true));
     }
 
     [Theory]
-    [InlineData("class R { int X; public void Deconstruct(out int x) => x = X; }")]
+    [InlineData("class R { int X;\n\npublic void Deconstruct(out int x) => x = X; }")]
     [InlineData("record R(int X) { public void Deconstruct(out int x) => x = X + 1; }")]
     [InlineData("record R(int X) { public void Deconstruct(out int x) { x = X; Extra(); } void Extra() {} }")]
     [InlineData("record R(int X) { int this[int i] => X; public void Deconstruct(out int x) => x = this[X]; }")]
     [InlineData("interface I { void Deconstruct(out int x); } record R(int X) : I { public void Deconstruct(out int x) => x = X; }")]
-    [InlineData("interface I { void Deconstruct(out int x); } record R { int X; public void Deconstruct(out int x) => x = X; } record D : R, I;")]
+    [InlineData("interface I { void Deconstruct(out int x); } record R { int X;\n\npublic void Deconstruct(out int x) => x = X; } record D : R, I;")]
     [InlineData("interface I { void Deconstruct(out int x); } record R(int X) : I { void I.Deconstruct(out int x) => x = X; }")]
     [InlineData("record R(int X) { public virtual void Deconstruct(out int x) => x = X; } record D(int X) : R(X) { public override void Deconstruct(out int x) => x = X; }")]
     [InlineData("record R(int X) { public void Deconstruct(out int x) => x = X; } class C { MissingType M; }")]
     public void RetainsOtherImplementationsContractsAndUnresolvedInput(string source) =>
-        Assert.Equal(source, CSharpFormatter.Format(source));
+        Assert.Equal(source, CSharpFormatter.Format(source, removeUnusedDeconstructors: true));
 }

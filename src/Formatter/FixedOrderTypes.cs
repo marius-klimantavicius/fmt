@@ -21,7 +21,7 @@ internal static class FixedOrderTypes
                 if (directive.GlobalKeyword.IsKind(SyntaxKind.GlobalKeyword) && directive.Alias is { } alias && directive.Name is { } name)
                     globalAliases[alias.Name.Identifier.ValueText] = NameText(name);
             }
-            foreach (var type in Classes(file))
+            foreach (var type in ClassesAndRecords(file))
             {
                 if (HasConditionalHeader(type))
                     fixedTypes.Add(Name(type));
@@ -56,9 +56,9 @@ internal static class FixedOrderTypes
         return fixedTypes;
     }
 
-    public static IEnumerable<TypeDeclarationSyntax> Classes(CompilationUnitSyntax root) =>
+    public static IEnumerable<TypeDeclarationSyntax> ClassesAndRecords(CompilationUnitSyntax root) =>
         root.DescendantNodes(descendIntoChildren: node => node is CompilationUnitSyntax or BaseNamespaceDeclarationSyntax or TypeDeclarationSyntax)
-            .OfType<TypeDeclarationSyntax>().Where(type => type.Kind() is SyntaxKind.ClassDeclaration or SyntaxKind.RecordDeclaration);
+            .OfType<TypeDeclarationSyntax>().Where(type => type is ClassDeclarationSyntax or RecordDeclarationSyntax);
 
     public static string Name(TypeDeclarationSyntax type)
     {

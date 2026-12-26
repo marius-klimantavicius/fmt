@@ -29,8 +29,20 @@ public class NestedTypeSpacingTests
     [Fact]
     public void KeepsOrdinaryMembersAndTopLevelTypesAtTheirExistingSpacing()
     {
-        const string source = "class A\n{\n    int Count\n    {\n        get; set;\n    }\n    void Work()\n    {\n    }\n}\nclass B {}";
+        const string source = "class A\n{\n    int Count;\n\n    void Work()\n    {\n    }\n}\nclass B {}";
         Check(source, source);
+    }
+
+    [Fact]
+    public void SeparatesAdjacentMultilinePropertiesFromNeighbors()
+    {
+        const string first = "    int cached; // backing field";
+        const string property = "    /// <summary>Cached count.</summary>\n    int Count\n    {\n        get; set;\n    }";
+        const string expression = "    int Value => Count > 0\n        ? Count\n        : cached;";
+        const string last = "    int Last => 0;";
+        string[] members = [first, property, expression, last];
+        Check("class C\n{\n" + string.Join("\n", members) + "\n}",
+            "class C\n{\n" + string.Join("\n\n", members) + "\n}");
     }
 
     private static void Check(string source, string expected)

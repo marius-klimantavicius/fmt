@@ -73,9 +73,9 @@ public class SolutionFormattingTests
                 File.WriteAllText(Path.Combine(projectDir, "Excluded.cs"), input);
             }
             var partial = Path.Combine(root, "A", "Partial.cs");
-            const string fixedPart = "partial class Fixed { void M() {} int f; }";
+            const string fixedPart = "partial class Fixed { void M() {}\n\nint f;\n\nint P => f; }";
             const string alias = "global using Keep = JetBrains.Annotations.NoReorderAttribute;\n";
-            const string originalPart = alias + fixedPart + "\nclass Sorted { void M() {} int f; }";
+            const string originalPart = alias + fixedPart + "\nclass Sorted { void M() {}\n\nint f;\n\nint P => f; }";
             File.WriteAllText(partial, originalPart);
             var shared = Path.Combine(root, "Shared.cs");
             File.WriteAllText(shared, "#if A && NET9_0\nwhile (a) A();\n#endif\n#if B && NET10_0\nwhile (b) B();\n#endif\n");
@@ -86,10 +86,17 @@ public class SolutionFormattingTests
             var generatedBytes = File.ReadAllBytes(generated);
 
             string[] inputs = useSolution ? [solution] : [Path.Combine(root, "A", "A.csproj"), Path.Combine(root, "B", "B.csproj")];
-            Assert.Equal("Formatted 3 of 4 C# files.", await Run(inputs));
+            var report = await RunReport(inputs);
+            Assert.Equal("Formatted 3 of 4 C# files.", report[^1]);
+            Assert.DoesNotContain(report, line => line.Contains(generated, StringComparison.Ordinal));
+            Assert.DoesNotContain(report, line => line.Contains(partial, StringComparison.Ordinal));
+            Assert.Single(report, line => line.StartsWith($"Formatted {shared} (", StringComparison.Ordinal));
+            Assert.Contains("brace pairs removed: 2", report[^2]);
             Assert.Equal(originalPart, File.ReadAllText(partial));
+            Assert.Equal("Formatted 1 of 4 C# files.", await Run([useSolution ? "--order-members=property" : "--order-members=properties", .. inputs]));
+            Assert.Equal(alias + fixedPart + "\nclass Sorted { int P => f;\n\nvoid M() {}\n\nint f; }", File.ReadAllText(partial));
             Assert.Equal("Formatted 1 of 4 C# files.", await Run(["--order-members", .. inputs]));
-            Assert.Equal(alias + fixedPart + "\nclass Sorted { int f; void M() {} }", File.ReadAllText(partial));
+            Assert.Equal(alias + fixedPart + "\nclass Sorted { int f;\n\nint P => f;\n\nvoid M() {} }", File.ReadAllText(partial));
             Assert.Equal(generatedTimestamp, File.GetLastWriteTimeUtc(generated));
             Assert.Equal(generatedBytes, File.ReadAllBytes(generated));
             Assert.Equal("#if A && NET9_0\nwhile (a)\n    A();\n#endif\n#if B && NET10_0\nwhile (b)\n    B();\n#endif\n", File.ReadAllText(shared));
@@ -106,6 +113,53 @@ public class SolutionFormattingTests
             var modified = File.GetLastWriteTimeUtc(shared);
             Assert.Equal("Formatted 0 of 4 C# files.", await Run(["--order-members", .. inputs]));
             Assert.Equal(modified, File.GetLastWriteTimeUtc(shared));
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ExcludedSolutionProjectStillProtectsNamedArguments()
+    {
+        var directory = Directory.CreateTempSubdirectory("formatter exclusions ");
+        try
+        {
+            var library = directory.CreateSubdirectory("Library").FullName;
+            var consumer = directory.CreateSubdirectory("Consumer").FullName;
+            var consumerProject = Path.Combine(consumer, "Consumer.csproj");
+            const string project = """<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>""";
+            File.WriteAllText(Path.Combine(library, "Library.csproj"), project);
+            File.WriteAllText(consumerProject, project.Replace("</Project>",
+                """<ItemGroup><ProjectReference Include="../Library/Library.csproj" /></ItemGroup></Project>"""));
+            var solution = Path.Combine(directory.FullName, "Example.slnx");
+            File.WriteAllText(solution, """
+                <Solution>
+                  <Project Path="Library/Library.csproj">
+                    <Properties Name="Formatter"><Property Name="Exclude" Value="false" /></Properties>
+                  </Project>
+                  <Folder Name="/Clients/">
+                    <Project Path="Consumer\Consumer.csproj">
+                      <Properties Name="Formatter"><Property Name="Exclude" Value="true" /></Properties>
+                    </Project>
+                  </Folder>
+                </Solution>
+                """);
+            var api = Path.Combine(library, "Api.cs");
+            var caller = Path.Combine(consumer, "Caller.cs");
+            const string declaration = "public static class Api { public static int Add(int First, int Second) => First + Second; }";
+            const string call = "class Caller { int Read(int Value) => Api.Add(First: Value, 2); }";
+            File.WriteAllText(api, declaration);
+            File.WriteAllText(caller, call);
+
+            await RunDotnet(["restore", solution, "-m:1", "-nr:false", "-p:NuGetAudit=false", "--verbosity", "quiet"]);
+            Assert.Equal("Formatted 1 of 1 C# files.", await Run([solution, "--rename-parameters"]));
+            Assert.Equal(declaration.Replace("Second", "second"), File.ReadAllText(api));
+            Assert.Equal(call, File.ReadAllText(caller));
+
+            Assert.Equal("Formatted 1 of 1 C# files.", await Run([consumerProject, "--rename-parameters"]));
+            Assert.Equal(call.Replace("Value", "value"), File.ReadAllText(caller));
         }
         finally
         {
@@ -140,7 +194,9 @@ public class SolutionFormattingTests
                 public record Pair<T>
                 {
                     public T X { get; set; }
+
                     public int Y;
+
                     public void Deconstruct(out T x, out int y) => (x, y) = (X, Y);
                     public void Deconstruct(out T x) => x = X;
                 }
@@ -156,10 +212,13 @@ public class SolutionFormattingTests
 
             await RunDotnet(["restore", solution, "-m:1", "-nr:false", "-p:NuGetAudit=false", "--verbosity", "quiet"]);
             string[] inputs = useSolution ? [solution] : [consumerProject, libraryProject];
-            Assert.Equal("Formatted 1 of 1 C# files.", await Run(inputs));
+            Assert.Equal("Formatted 0 of 1 C# files.", await Run(inputs));
+            Assert.Equal(source, File.ReadAllText(file));
+            string[] cleanupInputs = ["--remove-unused-deconstructors", .. inputs];
+            Assert.Equal("Formatted 1 of 1 C# files.", await Run(cleanupInputs));
             var expected = source.Replace("    public void Deconstruct(out T x) => x = X;\n", "");
             Assert.Equal(expected, File.ReadAllText(file));
-            Assert.Equal("Formatted 0 of 1 C# files.", await Run(inputs));
+            Assert.Equal("Formatted 0 of 1 C# files.", await Run(cleanupInputs));
         }
         finally
         {
@@ -167,8 +226,160 @@ public class SolutionFormattingTests
         }
     }
 
-    private static Task<string> Run(string[] inputs) =>
-        RunDotnet([typeof(CSharpFormatter).Assembly.Location, "--remove-eligible-braces", .. inputs]);
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RenamesPartialFieldsAcrossFrameworksAndPreservesGeneratedSources(bool useSolution)
+    {
+        var directory = Directory.CreateTempSubdirectory("formatter renames ");
+        try
+        {
+            var root = directory.FullName;
+            var project = Path.Combine(root, "Example.csproj");
+            File.WriteAllText(project, """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup><TargetFrameworks>net9.0;net10.0</TargetFrameworks></PropertyGroup>
+                </Project>
+                """);
+            var solution = Path.Combine(root, "Example.slnx");
+            File.WriteAllText(solution, """<Solution><Project Path="Example.csproj" /></Solution>""");
+            var fields = Path.Combine(root, "Fields.cs");
+            const string declarations = "partial class C { int Count;\nint FromGenerated; }";
+            File.WriteAllText(fields, declarations, Encoding.Unicode);
+            var use = Path.Combine(root, "References.cs");
+            const string references = "partial class C {\n#if NET9_0\nint A() => Count;\n#else\nint B() => Count + 1;\n#endif\n}";
+            File.WriteAllText(use, references);
+            var generated = Path.Combine(root, "Generated.cs");
+            const string protectedSource = "// <auto-generated/>\npartial class C { int Read() => FromGenerated; }";
+            File.WriteAllText(generated, protectedSource);
+            var record = Path.Combine(root, "Record.cs");
+            File.WriteAllText(record, "record R { int Value; public void Deconstruct(out int x) => x = Value; }");
+
+            await RunDotnet(["restore", solution, "-m:1", "-nr:false", "-p:NuGetAudit=false", "--verbosity", "quiet"]);
+            string[] inputs = [useSolution ? solution : project, "--rename-private-fields", "--remove-unused-deconstructors"];
+            var report = await RunReport(inputs);
+            Assert.Contains(report, line => line.StartsWith($"Formatted {use} (rename edits: ", StringComparison.Ordinal));
+            Assert.Contains("deconstructors removed: 1", report[^2]);
+            Assert.Equal("Formatted 3 of 3 C# files.", report[^1]);
+            Assert.Equal(declarations.Replace("Count", "_count"), File.ReadAllText(fields));
+            Assert.True(File.ReadAllBytes(fields).AsSpan().StartsWith(Encoding.Unicode.GetPreamble()));
+            Assert.Equal(references.Replace("Count", "_count"), File.ReadAllText(use));
+            Assert.Equal(protectedSource, File.ReadAllText(generated));
+            Assert.Equal("record R { int _value; }", File.ReadAllText(record));
+            Assert.Equal("Formatted 0 of 3 C# files.", await Run(inputs));
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RenamesParametersAndInternalFieldsAcrossProjects(bool useSolution)
+    {
+        var directory = Directory.CreateTempSubdirectory("formatter parameters ");
+        try
+        {
+            var library = directory.CreateSubdirectory("Library").FullName;
+            var consumer = directory.CreateSubdirectory("Consumer").FullName;
+            var libraryProject = Path.Combine(library, "Library.csproj");
+            var consumerProject = Path.Combine(consumer, "Consumer.csproj");
+            const string project = """<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFrameworks>net9.0;net10.0</TargetFrameworks></PropertyGroup></Project>""";
+            File.WriteAllText(libraryProject, project);
+            File.WriteAllText(consumerProject, project.Replace("</Project>",
+                """<ItemGroup><ProjectReference Include="../Library/Library.csproj" /></ItemGroup></Project>"""));
+            var solution = Path.Combine(directory.FullName, "Example.slnx");
+            File.WriteAllText(solution, """<Solution><Project Path="Library/Library.csproj" /><Project Path="Consumer/Consumer.csproj" /></Solution>""");
+
+            var api = Path.Combine(library, "Api.cs");
+            const string declarations = """
+                [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Consumer")]
+                public record Person(string FirstName);
+                public class Api(int StartValue)
+                {
+                    int Result = StartValue;
+                    internal int item_count;
+                    internal int late_bound;
+
+                    public int Read() => Result;
+                }
+                public static class Extensions { public static int Add(this Api Target, int HTTPCount) => Target.Read() + HTTPCount; }
+                """;
+            File.WriteAllText(api, declarations);
+            var caller = Path.Combine(consumer, "Caller.cs");
+            const string calls = """
+                class Caller {
+                #if NET9_0
+                int A() => new Api(StartValue: 1).Add(HTTPCount: 2) + new Api(0).item_count;
+                #else
+                int B() => Extensions.Add(Target: new Api(StartValue: 0), HTTPCount: 4);
+                #endif
+                int ReadDynamic(dynamic api) => api.late_bound;
+                Person P() => new Person(FirstName: "Ada");
+                }
+                """;
+            File.WriteAllText(caller, calls);
+            await RunDotnet(["restore", solution, "-m:1", "-nr:false", "-p:NuGetAudit=false", "--verbosity", "quiet"]);
+            string[] inputs = useSolution ? [solution] : [consumerProject, libraryProject];
+            string[] flags = ["--rename-parameters", "--rename-private-fields", "--rename-internal-fields", .. inputs];
+            Assert.Equal("Formatted 2 of 2 C# files.", await Run(flags));
+            Assert.Equal(declarations.Replace("StartValue", "startValue").Replace("Target", "target").Replace("HTTPCount", "httpCount")
+                .Replace("Result", "_result").Replace("item_count", "_itemCount"), File.ReadAllText(api));
+            Assert.Equal(calls.Replace("StartValue", "startValue").Replace("Target", "target").Replace("HTTPCount", "httpCount")
+                .Replace("item_count", "_itemCount"), File.ReadAllText(caller));
+            Assert.Equal("Formatted 0 of 2 C# files.", await Run(flags));
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task NumericVarUsesBindingsAcrossFilesAndTargetFrameworks()
+    {
+        var directory = Directory.CreateTempSubdirectory("formatter numeric ");
+        try
+        {
+            var project = Path.Combine(directory.FullName, "Numeric.csproj");
+            File.WriteAllText(project, """<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFrameworks>net9.0;net10.0</TargetFrameworks></PropertyGroup></Project>""");
+            File.WriteAllText(Path.Combine(directory.FullName, "Aliases.cs"), """
+                global using Count = System.UInt64;
+                #if NET9_0
+                global using Size = System.UInt32;
+                #else
+                global using Size = System.Int64;
+                #endif
+                namespace Shadow { class @var {} }
+                """);
+            var file = Path.Combine(directory.FullName, "Locals.cs");
+            const string source = """
+                class C { void M() { Count a = 34, b = 56; Size n = 12; } }
+                namespace Shadow { class C { void M() { uint n = 12; } } }
+                """;
+            File.WriteAllText(file, source);
+            await RunDotnet(["restore", project, "-m:1", "-nr:false", "-p:NuGetAudit=false", "--verbosity", "quiet"]);
+            var report = await RunReport([project]);
+            const string counts = "declarations split: 1, numeric declarations converted to var: 2";
+            Assert.Contains($"Formatted {file} ({counts})", report);
+            Assert.Contains($"Totals: {counts}", report);
+            Assert.Equal("Formatted 1 of 2 C# files.", report[^1]);
+            Assert.Equal(source.Replace("Count a = 34, b = 56;", "var a = 34UL;\nvar b = 56UL;"), File.ReadAllText(file));
+            report = await RunReport([project]);
+            Assert.Equal("Formatted 0 of 2 C# files.", Assert.Single(report));
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    private static async Task<string> Run(string[] inputs) => (await RunReport(inputs))[^1];
+
+    private static async Task<string[]> RunReport(string[] inputs) =>
+        (await RunDotnet([typeof(CSharpFormatter).Assembly.Location, "--remove-eligible-braces", .. inputs])).Split(Environment.NewLine);
 
     private static async Task<string> RunDotnet(string[] inputs)
     {

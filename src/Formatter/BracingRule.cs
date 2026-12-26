@@ -13,10 +13,11 @@ internal sealed class BracingRule(SyntaxTree tree)
 
     private sealed record Branch(SyntaxToken HeaderStart, SyntaxToken HeaderEnd, StatementSyntax Body);
 
-    public static SourceText RemoveEligibleBraces(SyntaxTree tree)
+    public static SourceText RemoveEligibleBraces(SyntaxTree tree, FormattingStatistics? statistics)
     {
         var rule = new BracingRule(tree);
         rule.Process(remove: true);
+        statistics?.Add("brace pairs removed", rule.removals.Count / 2);
         return rule.text.WithChanges(rule.removals);
     }
 

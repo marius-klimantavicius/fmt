@@ -3,6 +3,13 @@ using Microsoft.Build.Construction;
 using Microsoft.Build.Evaluation;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.MSBuild;
+using Microsoft.CodeAnalysis.Text;
+using Microsoft.VisualStudio.SolutionPersistence.Serializer;
+using DocumentId = Microsoft.CodeAnalysis.DocumentId;
+using Document = Microsoft.CodeAnalysis.Document;
+using Solution = Microsoft.CodeAnalysis.Solution;
+using SyntaxTree = Microsoft.CodeAnalysis.SyntaxTree;
+using SemanticModel = Microsoft.CodeAnalysis.SemanticModel;
 
 namespace Formatter;
 
@@ -10,7 +17,15 @@ internal static class SolutionFormatter
 {
     private sealed record SourceContext(CSharpParseOptions ParseOptions, int CodePage, HashSet<string>? FixedTypes);
 
-    public static (int Changed, int Total) Format(string? solutionPath, IReadOnlyList<string> projectPaths, bool removeEligibleBraces, bool orderMembers)
+    private sealed record FileEdit(string Path, byte[] Original, byte[] Formatted);
+
+    private sealed class SemanticEdits(IEqualityComparer<string> comparer)
+    {
+        public Dictionary<string, (SourceText Original, SourceText Renamed, int EditCount)> Renames { get; } = new(comparer);
+        public RecordDeconstructorRule? Cleanup { get; set; }
+    }
+
+    public static (int Changed, int Total) Format(string? solutionPath, IReadOnlyList<string> projectPaths, bool removeEligibleBraces, MemberOrdering ordering, bool removeUnusedDeconstructors, bool renamePrivateFields, bool renameParameters, bool renameInternalFields, TextWriter report)
     {
         Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
         using var projects = new ProjectCollection();
@@ -28,38 +43,73 @@ internal static class SolutionFormatter
                 CollectProject(path, properties);
         }
 
-        var cleanup = new Lazy<RecordDeconstructorRule?>(() => AnalyzeDeconstructors(solutionPath, projectPaths).GetAwaiter().GetResult());
+        MSBuildWorkspace? workspace = null;
+        var solution = new Lazy<Solution?>(() => OpenSolution(workspace = MSBuildWorkspace.Create(), solutionPath, projectPaths).GetAwaiter().GetResult());
+        var documents = new Lazy<ILookup<string, Document>>(() => (solution.Value?.Projects.SelectMany(p => p.Documents) ?? [])
+            .Where(doc => doc.FilePath is not null).ToLookup(doc => PhysicalPath(doc.FilePath!), comparer));
+        bool renameSymbols = renamePrivateFields || renameInternalFields || renameParameters;
+        var semanticEdits = removeUnusedDeconstructors || renameSymbols
+            ? new Lazy<SemanticEdits>(() => AnalyzeSources(solution.Value, files, renamePrivateFields, renameInternalFields, renameParameters, removeUnusedDeconstructors).GetAwaiter().GetResult())
+            : null;
+        var pending = renameSymbols ? new List<FileEdit>() : null;
+        var totals = new FormattingStatistics();
+        var pendingReports = renameSymbols ? new List<string>() : null;
         int changed = 0;
         int total = 0;
-        foreach (var (path, options) in files)
+        try
         {
-            var result = FormatFile(path, options, removeEligibleBraces, orderMembers, cleanup);
-            if (result is null)
-                continue;
-            total++;
-            if (result.Value)
+            foreach (var (path, options) in files)
+            {
+                var statistics = new FormattingStatistics();
+                var result = FormatFile(path, options, removeEligibleBraces, ordering, renameSymbols, semanticEdits, pending, GetModels, statistics);
+                if (result is null)
+                    continue;
+                total++;
+                if (!result.Value)
+                    continue;
+
                 changed++;
+                totals.Include(statistics);
+                var message = $"Formatted {path} ({statistics})";
+                if (pendingReports is null)
+                    report.WriteLine(message);
+                else
+                    pendingReports.Add(message);
+            }
         }
+        finally
+        {
+            workspace?.Dispose();
+        }
+        if (pending is not null)
+            WriteRenameBatch(pending);
+        if (pendingReports is not null)
+            foreach (var message in pendingReports)
+                report.WriteLine(message);
+        if (changed > 0)
+            report.WriteLine($"Totals: {totals}");
         return (changed, total);
+
+        IReadOnlyList<SemanticModel> GetModels(SyntaxTree tree) => documents.Value[tree.FilePath]
+            .Select(doc => doc.WithText(tree.GetText()).GetSemanticModelAsync().GetAwaiter().GetResult()!).ToArray();
 
         void CollectProject(string path, Dictionary<string, string> properties)
         {
             var project = projects.LoadProject(path, properties, null);
             var frameworks = project.GetPropertyValue("TargetFrameworks").Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             if (frameworks.Length == 0)
-                Collect(project, files, orderMembers);
+                Collect(project, files, ordering != MemberOrdering.None);
             foreach (var framework in frameworks)
             {
                 properties["TargetFramework"] = framework;
-                Collect(projects.LoadProject(path, properties, null), files, orderMembers);
+                Collect(projects.LoadProject(path, properties, null), files, ordering != MemberOrdering.None);
             }
             projects.UnloadAllProjects();
         }
     }
 
-    private static async Task<RecordDeconstructorRule?> AnalyzeDeconstructors(string? solutionPath, IReadOnlyList<string> projectPaths)
+    private static async Task<Solution?> OpenSolution(MSBuildWorkspace workspace, string? solutionPath, IReadOnlyList<string> projectPaths)
     {
-        using var workspace = MSBuildWorkspace.Create();
         if (solutionPath is not null)
             await workspace.OpenSolutionAsync(Path.GetFullPath(solutionPath));
         else
@@ -74,21 +124,75 @@ internal static class SolutionFormatter
         var failure = workspace.Diagnostics.FirstOrDefault(diagnostic => diagnostic.Kind == Microsoft.CodeAnalysis.WorkspaceDiagnosticKind.Failure);
         if (failure is not null)
         {
-            Console.Error.WriteLine($"Skipped record deconstructor cleanup: {failure.Message}");
+            Console.Error.WriteLine($"Skipped semantic formatting: {failure.Message}");
             return null;
         }
-        var rule = new RecordDeconstructorRule();
-        foreach (var project in workspace.CurrentSolution.Projects)
+        return workspace.CurrentSolution;
+    }
+
+    private static async Task<SemanticEdits> AnalyzeSources(Solution? solution, Dictionary<string, HashSet<SourceContext>> files,
+        bool renamePrivateFields, bool renameInternalFields, bool renameParameters, bool removeUnusedDeconstructors)
+    {
+        var edits = new SemanticEdits(files.Comparer);
+        if (solution is null)
+            return edits;
+        if (renamePrivateFields || renameInternalFields || renameParameters)
         {
-            if (await project.GetCompilationAsync() is not CSharpCompilation compilation)
-                return null;
-            if (rule.Inspect(compilation) is { } error)
+            var paths = new Dictionary<DocumentId, string>();
+            foreach (var doc in solution.Projects.SelectMany(project => project.Documents))
             {
-                Console.Error.WriteLine($"Skipped record deconstructor cleanup: {error}");
-                return null;
+                if (doc.FilePath is null)
+                    continue;
+                var path = PhysicalPath(doc.FilePath);
+                if (files.TryGetValue(path, out var contexts))
+                {
+                    var source = (await doc.GetTextAsync()).ToString();
+                    if (!contexts.Any(context => CSharpFormatter.IsAutoGenerated(source, context.ParseOptions)))
+                        paths.Add(doc.Id, path);
+                }
             }
+            var renamed = await SymbolNaming.RenameAsync(solution, paths.Keys.ToHashSet(), renamePrivateFields, renameInternalFields, renameParameters);
+            foreach (var group in paths.GroupBy(pair => pair.Value, files.Comparer))
+            {
+                var id = group.First().Key;
+                var original = await solution.GetDocument(id)!.GetTextAsync();
+                var result = await renamed.GetDocument(id)!.GetTextAsync();
+                foreach (var pair in group.Skip(1))
+                {
+                    if (!result.ContentEquals(await renamed.GetDocument(pair.Key)!.GetTextAsync()))
+                        throw new IOException($"Renames differ between project contexts for {group.Key}.");
+                }
+                if (!result.ContentEquals(original))
+                {
+                    var changes = await renamed.GetDocument(id)!.GetTextChangesAsync(solution.GetDocument(id)!);
+                    edits.Renames.Add(group.Key, (original, result, changes.Count()));
+                }
+            }
+            solution = renamed;
         }
-        return rule;
+
+        if (removeUnusedDeconstructors)
+        {
+            var rule = new RecordDeconstructorRule();
+            foreach (var project in solution.Projects)
+            {
+                if (await project.GetCompilationAsync() is not CSharpCompilation compilation)
+                    return edits;
+                if (rule.Inspect(compilation) is { } error)
+                {
+                    Console.Error.WriteLine($"Skipped record deconstructor cleanup: {error}");
+                    return edits;
+                }
+            }
+            edits.Cleanup = rule;
+        }
+        return edits;
+    }
+
+    private static string PhysicalPath(string path)
+    {
+        var file = new FileInfo(path);
+        return file.LinkTarget is null ? path : file.ResolveLinkTarget(returnFinalTarget: true)!.FullName;
     }
 
     private static IEnumerable<(string Path, Dictionary<string, string> Properties)> GetSolutionProjects(string solutionPath)
@@ -97,12 +201,14 @@ internal static class SolutionFormatter
             throw new FileNotFoundException($"Solution file does not exist: {solutionPath}");
 
         var solution = SolutionFile.Parse(solutionPath);
+        var excluded = GetExcludedProjects(solutionPath);
         var solutionDir = Path.GetDirectoryName(solutionPath)!;
         var configuration = solution.GetDefaultConfigurationName() + "|" + solution.GetDefaultPlatformName();
         foreach (var entry in solution.ProjectsInOrder)
         {
             if (entry.ProjectType == SolutionProjectType.SolutionFolder
-                || !entry.AbsolutePath.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase))
+                || !entry.AbsolutePath.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase)
+                || (excluded.Count > 0 && excluded.Contains(Guid.Parse(entry.ProjectGuid))))
                 continue;
 
             var properties = new Dictionary<string, string>
@@ -120,6 +226,26 @@ internal static class SolutionFormatter
             }
             yield return (entry.AbsolutePath, properties);
         }
+    }
+
+    private static HashSet<Guid> GetExcludedProjects(string solutionPath)
+    {
+        if (!solutionPath.EndsWith(".slnx", StringComparison.OrdinalIgnoreCase))
+            return [];
+
+        // MSBuild exposes project IDs and configuration mappings, but drops custom properties.
+        var model = SolutionSerializers.SlnXml.OpenAsync(solutionPath, CancellationToken.None).GetAwaiter().GetResult();
+        var excluded = new HashSet<Guid>();
+        foreach (var project in model.SolutionProjects)
+        {
+            if (project.FindProperties("Formatter")?.TryGetValue("Exclude", out var value) != true)
+                continue;
+            if (!bool.TryParse(value, out var exclude))
+                throw new InvalidDataException($"Formatter Exclude must be true or false for {project.FilePath}.");
+            if (exclude)
+                excluded.Add(project.Id);
+        }
+        return excluded;
     }
 
     private static void Collect(Project project, Dictionary<string, HashSet<SourceContext>> files, bool orderMembers)
@@ -150,9 +276,7 @@ internal static class SolutionFormatter
             if (!path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) || (generated && !orderMembers))
                 continue;
 
-            var file = new FileInfo(path);
-            if (file.LinkTarget is not null)
-                path = file.ResolveLinkTarget(returnFinalTarget: true)!.FullName;
+            path = PhysicalPath(path);
             if (dependencyRoots.Any(root => path.StartsWith(root, comparison)))
                 continue;
 
@@ -176,7 +300,8 @@ internal static class SolutionFormatter
     private static Encoding SourceEncoding(int codePage) =>
         Encoding.GetEncoding(codePage, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback);
 
-    private static bool? FormatFile(string path, HashSet<SourceContext> contexts, bool removeEligibleBraces, bool orderMembers, Lazy<RecordDeconstructorRule?> cleanup)
+    private static bool? FormatFile(string path, HashSet<SourceContext> contexts, bool removeEligibleBraces, MemberOrdering ordering, bool renameSymbols, Lazy<SemanticEdits>? semanticEdits,
+        List<FileEdit>? pending, Func<SyntaxTree, IReadOnlyList<SemanticModel>> getModels, FormattingStatistics statistics)
     {
         var bytes = File.ReadAllBytes(path);
         var fallback = SourceEncoding(contexts.First().CodePage);
@@ -194,13 +319,23 @@ internal static class SolutionFormatter
             return null;
 
         var fixedTypes = contexts.First().FixedTypes;
-        if (orderMembers && contexts.Count > 1)
+        if (ordering != MemberOrdering.None && contexts.Count > 1)
             fixedTypes = contexts.SelectMany(context => context.FixedTypes!).ToHashSet();
         var formatted = original;
-        if (contexts.Any(context => RecordDeconstructorRule.ContainsDeclaration(original, context.ParseOptions)))
-            formatted = cleanup.Value?.Apply(path, original) ?? original;
+        if (semanticEdits is not null && (renameSymbols || contexts.Any(context => RecordDeconstructorRule.ContainsDeclaration(original, context.ParseOptions))))
+        {
+            var edits = semanticEdits.Value;
+            if (edits.Renames.TryGetValue(path, out var rename))
+            {
+                if (!rename.Original.ContentEquals(SourceText.From(original)))
+                    throw new IOException($"Source file changed during rename: {path}");
+                formatted = rename.Renamed.ToString();
+                statistics.Add("rename edits", rename.EditCount);
+            }
+            formatted = edits.Cleanup?.Apply(path, formatted, statistics) ?? formatted;
+        }
         foreach (var context in contexts)
-            formatted = CSharpFormatter.FormatSource(formatted, removeEligibleBraces, orderMembers, context.ParseOptions, fixedTypes, path);
+            formatted = CSharpFormatter.FormatSource(formatted, removeEligibleBraces, ordering, context.ParseOptions, fixedTypes, path, getModels, statistics);
         if (formatted == original)
             return false;
 
@@ -210,18 +345,59 @@ internal static class SolutionFormatter
         if (!bytes.AsSpan(offset).SequenceEqual(encoding.GetBytes(original)))
             throw new IOException($"Cannot preserve the encoding of {path}.");
 
+        var encoded = encoding.GetBytes(formatted);
+        var edit = new FileEdit(path, bytes, offset == 0 ? encoded : [.. bytes.AsSpan(0, offset), .. encoded]);
+        if (pending is null)
+            WriteFile(edit.Path, edit.Original, edit.Formatted);
+        else
+            pending.Add(edit);
+        return true;
+    }
+
+    private static void WriteRenameBatch(List<FileEdit> edits)
+    {
+        // Declarations and their references can live in different files. If a
+        // later write fails, restore earlier writes that still match our output.
+        int written = 0;
+        try
+        {
+            foreach (var edit in edits)
+            {
+                WriteFile(edit.Path, edit.Original, edit.Formatted);
+                written++;
+            }
+        }
+        catch (Exception failure)
+        {
+            var errors = new List<Exception> { failure };
+            foreach (var edit in edits.Take(written).Reverse())
+            {
+                try
+                {
+                    WriteFile(edit.Path, edit.Formatted, edit.Original);
+                }
+                catch (Exception rollback)
+                {
+                    errors.Add(rollback);
+                }
+            }
+            if (errors.Count > 1)
+                throw new AggregateException(errors);
+            throw;
+        }
+    }
+
+    private static void WriteFile(string path, byte[] original, byte[] formatted)
+    {
         var temp = Path.Combine(Path.GetDirectoryName(path)!, Path.GetRandomFileName());
         var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None);
         try
         {
             using (stream)
-            {
-                stream.Write(bytes.AsSpan(0, offset));
-                stream.Write(encoding.GetBytes(formatted));
-            }
+                stream.Write(formatted);
             if (!OperatingSystem.IsWindows())
                 File.SetUnixFileMode(temp, File.GetUnixFileMode(path));
-            if (!bytes.AsSpan().SequenceEqual(File.ReadAllBytes(path)))
+            if (!original.AsSpan().SequenceEqual(File.ReadAllBytes(path)))
                 throw new IOException($"Source file changed during formatting: {path}");
             File.Replace(temp, path, null);
         }
@@ -229,6 +405,5 @@ internal static class SolutionFormatter
         {
             File.Delete(temp);
         }
-        return true;
     }
 }

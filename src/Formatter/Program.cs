@@ -2,9 +2,17 @@ using Formatter;
 using Microsoft.Build.Locator;
 
 const string usage = """
-    Usage: Formatter <solution.sln|solution.slnx> [--remove-eligible-braces] [--order-members]
-           Formatter <project.csproj> [<project.csproj> ...] [--remove-eligible-braces] [--order-members]
-           Formatter [--remove-eligible-braces] [--order-members] < input.cs
+    Usage: Formatter <solution.sln|solution.slnx> [options]
+           Formatter <project.csproj> [<project.csproj> ...] [options]
+           Formatter [options] < input.cs
+
+    Options:
+      --remove-eligible-braces
+      --order-members[=property|properties]
+      --remove-unused-deconstructors
+      --rename-private-fields
+      --rename-internal-fields
+      --rename-parameters
     """;
 if (args is ["--help"] or ["-h"])
 {
@@ -15,13 +23,27 @@ if (args is ["--help"] or ["-h"])
 string? solutionPath = null;
 var projectPaths = new List<string>();
 bool removeEligibleBraces = false;
-bool orderMembers = false;
+var ordering = MemberOrdering.None;
+bool removeUnusedDeconstructors = false;
+bool renamePrivateFields = false;
+bool renameInternalFields = false;
+bool renameParameters = false;
 foreach (var arg in args)
 {
     if (arg == "--remove-eligible-braces" && !removeEligibleBraces)
         removeEligibleBraces = true;
-    else if (arg == "--order-members" && !orderMembers)
-        orderMembers = true;
+    else if (arg == "--order-members" && ordering == MemberOrdering.None)
+        ordering = MemberOrdering.All;
+    else if (arg is "--order-members=property" or "--order-members=properties" && ordering == MemberOrdering.None)
+        ordering = MemberOrdering.Properties;
+    else if (arg == "--remove-unused-deconstructors" && !removeUnusedDeconstructors)
+        removeUnusedDeconstructors = true;
+    else if (arg == "--rename-private-fields" && !renamePrivateFields)
+        renamePrivateFields = true;
+    else if (arg == "--rename-internal-fields" && !renameInternalFields)
+        renameInternalFields = true;
+    else if (arg == "--rename-parameters" && !renameParameters)
+        renameParameters = true;
     else if (solutionPath is null && arg.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase))
         projectPaths.Add(arg);
     else if (solutionPath is null && projectPaths.Count == 0 && (arg.EndsWith(".sln", StringComparison.OrdinalIgnoreCase)
@@ -36,14 +58,14 @@ foreach (var arg in args)
 
 if (solutionPath is null && projectPaths.Count == 0)
 {
-    Console.Write(CSharpFormatter.Format(Console.In.ReadToEnd(), removeEligibleBraces, orderMembers));
+    Console.Write(CSharpFormatter.Format(Console.In.ReadToEnd(), ordering, removeEligibleBraces, removeUnusedDeconstructors, renamePrivateFields, renameParameters, renameInternalFields));
     return 0;
 }
 
 try
 {
     MSBuildLocator.RegisterDefaults();
-    var (changed, total) = SolutionFormatter.Format(solutionPath, projectPaths, removeEligibleBraces, orderMembers);
+    var (changed, total) = SolutionFormatter.Format(solutionPath, projectPaths, removeEligibleBraces, ordering, removeUnusedDeconstructors, renamePrivateFields, renameParameters, renameInternalFields, Console.Out);
     Console.WriteLine($"Formatted {changed} of {total} C# files.");
     return 0;
 }
