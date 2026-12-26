@@ -6,7 +6,7 @@ public class ParameterNamingTests
 {
     [Theory]
     [InlineData("class C { int Count;\n\nC(int Count) { this.Count = Count; } static C Create() => new C(Count: 1); }",
-        "class C { int Count;\n\nC(int count) { this.Count = count; } static C Create() => new C(count: 1); }")]
+        "class C { int Count;\n\nC(int count) { Count = count; } static C Create() => new C(count: 1); }")]
     [InlineData("struct C(int HTTPStatus) { public int Get() => HTTPStatus; }",
         "struct C(int httpStatus) { public int Get() => httpStatus; }")]
     [InlineData("delegate int D(int FILE_ID); class C { int Read(D Op) => Op(FILE_ID: 1); }",

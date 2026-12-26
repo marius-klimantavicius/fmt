@@ -161,6 +161,16 @@ internal sealed class RecordDeconstructorRule
     private static string MethodId(IMethodSymbol method) =>
         method.ContainingAssembly.Identity.Name + "|" + method.OriginalDefinition.GetDocumentationCommentId();
 
+    public bool? NeedsDeconstructor(IMethodSymbol method)
+    {
+        if (referenced.Contains(MethodId(method)))
+            return true;
+        if (unboundArities.Contains(-1) || unboundArities.Contains(method.Parameters.Length)
+            || inactiveUses.Any(use => !activeUses.Contains((use.Path, use.Position)) && (use.Arity == -1 || use.Arity == method.Parameters.Length)))
+            return null;
+        return false;
+    }
+
     private static bool IsRecordDeconstructor(MethodDeclarationSyntax method) =>
         method.Identifier.ValueText == "Deconstruct" && method.Parent is RecordDeclarationSyntax;
 

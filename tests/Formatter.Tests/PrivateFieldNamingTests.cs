@@ -44,7 +44,7 @@ public class PrivateFieldNamingTests
 
                 private int Property { get; set; }
                 private event System.Action Changed;
-                C(int Count) { this._count = Count; _maxCount = Count; }
+                C(int Count) { _count = Count; _maxCount = Count; }
                 int Read(int _count) => this._count + _count + _httpStatus + _totalCount + _maxCount;
                 string Describe() => nameof(_httpStatus) + "HTTPStatus";
             }
@@ -58,7 +58,7 @@ public class PrivateFieldNamingTests
     public void PreservesNamesInferredFromFields()
     {
         const string source = "struct S { int Value;\n\nint Read() { var a = new { this.Value }; var t = (Value, 0); return a.Value + t.Value; } }";
-        const string expected = "struct S { int _value;\n\nint Read() { var a = new { Value = this._value }; var t = (Value: _value, 0); return a.Value + t.Value; } }";
+        const string expected = "struct S { int _value;\n\nint Read() { var a = new { Value = _value }; var t = (Value: _value, 0); return a.Value + t.Value; } }";
         Assert.Equal(expected, Rename(source));
     }
 

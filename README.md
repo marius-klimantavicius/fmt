@@ -290,3 +290,31 @@ Blocks needed for C# syntax or to preserve which `if` an `else` belongs to keep
 their braces. The formatter skips brace changes across preprocessor directives.
 
 Created in [T3 Code](https://t3.codes).
+
+## Semantic cleanup and trailing commas
+
+The formatter prefers `var` for initialized locals, loop variables, and
+`out` and deconstruction declarations when Roslyn can infer the same type.
+Explicit types remain where they supply a conversion or a target type, such as
+`object boxed = 1` or `Widget widget = new()`. The formatter also removes
+redundant `this.` qualifiers and compiler-reported unused imports. It retains
+imports when compilation errors or inactive conditional code make usage uncertain.
+
+Multiline enums, attribute lists, switch expressions, initializers, collection expressions, and
+property and list patterns get a trailing comma after the last item. A trailing
+comment stays after the comma.
+
+## Optional primary constructor expansion
+
+Pass `--expand-primary-constructors` to generate explicit constructors. Captured
+class and struct parameters become private fields. Positional records get explicit
+properties with the original accessor semantics. The formatter emits the record's
+synthesized `Deconstruct` signature when the analyzed code uses it, including
+through a positional pattern or tuple deconstruction. Supply the solution to
+include consuming projects in that check.
+
+Expansion skips declarations where the rewrite cannot establish equivalent
+initialization or binding across the evaluated contexts. Examples include types
+split across partial declarations and initializers whose effects could be
+observed by a custom base constructor. Callers outside the supplied code and
+reflection are outside the deconstruction reference check.

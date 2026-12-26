@@ -9,6 +9,7 @@ const string usage = """
     Options:
       --remove-eligible-braces
       --order-members[=property|properties]
+      --expand-primary-constructors
       --remove-unused-deconstructors
       --rename-private-fields
       --rename-internal-fields
@@ -25,6 +26,7 @@ var projectPaths = new List<string>();
 bool removeEligibleBraces = false;
 var ordering = MemberOrdering.None;
 bool removeUnusedDeconstructors = false;
+bool expandPrimaryConstructors = false;
 bool renamePrivateFields = false;
 bool renameInternalFields = false;
 bool renameParameters = false;
@@ -36,6 +38,8 @@ foreach (var arg in args)
         ordering = MemberOrdering.All;
     else if (arg is "--order-members=property" or "--order-members=properties" && ordering == MemberOrdering.None)
         ordering = MemberOrdering.Properties;
+    else if (arg == "--expand-primary-constructors" && !expandPrimaryConstructors)
+        expandPrimaryConstructors = true;
     else if (arg == "--remove-unused-deconstructors" && !removeUnusedDeconstructors)
         removeUnusedDeconstructors = true;
     else if (arg == "--rename-private-fields" && !renamePrivateFields)
@@ -58,14 +62,14 @@ foreach (var arg in args)
 
 if (solutionPath is null && projectPaths.Count == 0)
 {
-    Console.Write(CSharpFormatter.Format(Console.In.ReadToEnd(), ordering, removeEligibleBraces, removeUnusedDeconstructors, renamePrivateFields, renameParameters, renameInternalFields));
+    Console.Write(CSharpFormatter.Format(Console.In.ReadToEnd(), ordering, removeEligibleBraces, removeUnusedDeconstructors, renamePrivateFields, renameParameters, renameInternalFields, expandPrimaryConstructors));
     return 0;
 }
 
 try
 {
     MSBuildLocator.RegisterDefaults();
-    var (changed, total) = SolutionFormatter.Format(solutionPath, projectPaths, removeEligibleBraces, ordering, removeUnusedDeconstructors, renamePrivateFields, renameParameters, renameInternalFields, Console.Out);
+    var (changed, total) = SolutionFormatter.Format(solutionPath, projectPaths, removeEligibleBraces, ordering, removeUnusedDeconstructors, renamePrivateFields, renameParameters, renameInternalFields, Console.Out, expandPrimaryConstructors);
     Console.WriteLine($"Formatted {changed} of {total} C# files.");
     return 0;
 }

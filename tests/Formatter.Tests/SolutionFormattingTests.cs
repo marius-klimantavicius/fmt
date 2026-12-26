@@ -219,6 +219,15 @@ public class SolutionFormattingTests
             var expected = source.Replace("    public void Deconstruct(out T x) => x = X;\n", "");
             Assert.Equal(expected, File.ReadAllText(file));
             Assert.Equal("Formatted 0 of 1 C# files.", await Run(cleanupInputs));
+
+            File.WriteAllText(file, "public record Pair<T>(T X, int Y); public record Unused(int N);");
+            string[] expandInputs = ["--expand-primary-constructors", .. inputs];
+            Assert.Equal("Formatted 1 of 1 C# files.", await Run(expandInputs));
+            var expanded = File.ReadAllText(file);
+            Assert.Contains("public Pair(T X, int Y)", expanded);
+            Assert.Contains("void Deconstruct(out T X, out int Y)", expanded);
+            Assert.DoesNotContain("void Deconstruct(out int N)", expanded);
+            Assert.Equal("Formatted 0 of 1 C# files.", await Run(expandInputs));
         }
         finally
         {

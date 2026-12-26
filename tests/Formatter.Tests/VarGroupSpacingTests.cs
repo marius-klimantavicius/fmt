@@ -20,7 +20,7 @@ public class VarGroupSpacingTests
     [InlineData("switch (i)\n{\ncase 1:\n    var a = A();\n    break;\ncase 2:\n    B();\n    var b = B();\n    break;\n}",
         "switch (i)\n{\ncase 1:\n    var a = A();\n    break;\n\ncase 2:\n    B();\n\n    var b = B();\n    break;\n}")]
     [InlineData("Run();\nint i = 0;\nTry(out var value);\nvar copy = value;",
-        "Run();\nint i = 0;\nTry(out var value);\n\nvar copy = value;")]
+        "Run();\n\nvar i = 0;\nTry(out var value);\n\nvar copy = value;")]
     [InlineData("Run();\n#if true\nvar x = Read();\n#endif", "Run();\n#if true\n\nvar x = Read();\n#endif")]
     public void SeparatesOnlyTheStartOfAVarGroup(string source, string expected)
     {

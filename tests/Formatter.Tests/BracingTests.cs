@@ -22,7 +22,7 @@ public class BracingTests
     [InlineData("if (x) if (y) A(); else B();", "if (x)\n{\n    if (y)\n        A();\n    else\n        B();\n}")]
     [InlineData("if (x /*a\nb*/) A(); // keep", "if (x /*a\nb*/)\n{\n    A(); // keep\n}")]
     [InlineData("if (x &&\r\n    y) // test\r\n    F();\r\n", "if (x && y) // test\r\n    F();\r\n")]
-    [InlineData("if (x) { int y = 0; } else F();", "if (x) {\n    int y = 0;\n} else\n{\n    F();\n}")]
+    [InlineData("if (x) { int y = 0; } else F();", "if (x) {\n    var y = 0;\n} else\n{\n    F();\n}")]
     [InlineData("if (x) { if (y) A(); } else B();", "if (x) {\n    if (y)\n        A();\n} else\n{\n    B();\n}")]
     public void AppliesInBothModes(string source, string expected)
     {

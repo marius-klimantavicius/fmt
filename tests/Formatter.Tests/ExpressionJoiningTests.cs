@@ -81,7 +81,7 @@ public class ExpressionJoiningTests
     [InlineData("var profile = type switch\n{\n    12 => Des3,\n    15 => Aes128Sha1,\n    _ => null,\n};",
         "var profile = type switch\n{\n    12 => Des3,\n    15 => Aes128Sha1,\n    _ => null,\n};")]
     [InlineData("return Use(type switch { 12 => Get(\n    type),\n    _ => null });",
-        "return Use(type switch { 12 => Get(type),\n    _ => null });")]
+        "return Use(type switch { 12 => Get(type),\n    _ => null, });")]
     [InlineData("var value = x switch\n{\n    1 => a, 2 => b,\n    _ => c\n};",
         "var value = x switch { 1 => a, 2 => b, _ => c };")]
     public void JoinsExpressionsAccordingToSwitchArmLayout(string source, string expected) => Check(source, expected);
@@ -94,7 +94,7 @@ public class ExpressionJoiningTests
     {
         const string condition = "Allows(\n        value)\n    && ready";
         var preserved = prefix + "\n    " + condition + suffix;
-        Check(preserved, preserved);
+        Check(preserved, preserved.Replace("_ => 0 };", "_ => 0, };"));
         Check(prefix + condition + suffix, prefix + "Allows(value) && ready" + suffix);
     }
 

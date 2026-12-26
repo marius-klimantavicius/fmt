@@ -9,7 +9,7 @@ public class NestedTypeSpacingTests
     [InlineData("struct Nested\n    {\n    }")]
     [InlineData("interface Nested\n    {\n    }")]
     [InlineData("record Nested\n    {\n    }")]
-    [InlineData("enum Nested\n    {\n        A, B\n    }")]
+    [InlineData("enum Nested\n    {\n        A, B,\n    }")]
     [InlineData("delegate void Nested(int a,\n        int b);")]
     public void SeparatesMultilineNestedTypeFromNeighbors(string nested)
     {

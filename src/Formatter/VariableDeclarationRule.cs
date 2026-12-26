@@ -47,7 +47,7 @@ internal static class VariableDeclarationRule
         return changes.Count == 0 ? tree : tree.WithChangedText(text.WithChanges(changes));
     }
 
-    private static bool HasConditionalDeclaration(VariableDeclarationSyntax declaration)
+    internal static bool HasConditionalDeclaration(VariableDeclarationSyntax declaration)
     {
         var owner = declaration.Parent!;
         if (!owner.ContainsDirectives)
