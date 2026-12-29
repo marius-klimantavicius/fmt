@@ -21,18 +21,27 @@ internal static class StyleCleanupRule
         if (!root.DescendantNodes().Any(n => n is UsingDirectiveSyntax or ThisExpressionSyntax or ForEachStatementSyntax or DeclarationExpressionSyntax
             || n is VariableDeclarationSyntax { Type.IsVar: false, Variables.Count: 1 } v && v.Parent is not BaseFieldDeclarationSyntax))
             return tree;
+        return ApplyAgreedEdits(tree, getModels, statistics, Candidates);
+    }
+
+    internal static SyntaxTree ApplyAgreedEdits(SyntaxTree tree, Func<SyntaxTree, IReadOnlyList<SemanticModel>>? getModels,
+        FormattingStatistics? statistics, Func<SemanticModel, Dictionary<TextSpan, (string Text, string Rule)>> findEdits)
+    {
         var models = getModels?.Invoke(tree) ?? [StandaloneModel(tree)];
         var changes = new Dictionary<TextSpan, (string Text, string Rule)>();
         var vetoes = new HashSet<TextSpan>();
         foreach (var model in models)
         {
-            var local = Candidates(model);
+            var local = findEdits(model);
             foreach (var span in changes.Keys)
                 if (!local.ContainsKey(span) && !Inactive(model.SyntaxTree, span.Start))
                     vetoes.Add(span);
             foreach (var (span, edit) in local)
             {
-                if (!changes.ContainsKey(span) && models.TakeWhile(other => other != model).Any(other => !Inactive(other.SyntaxTree, span.Start)))
+                bool disagrees = changes.TryGetValue(span, out var previous)
+                    ? previous != edit
+                    : models.TakeWhile(other => other != model).Any(other => !Inactive(other.SyntaxTree, span.Start));
+                if (disagrees)
                     vetoes.Add(span);
                 changes[span] = edit;
             }
@@ -107,7 +116,7 @@ internal static class StyleCleanupRule
                     if (model.GetSymbolInfo(original).Symbol is { } symbol && model.LookupSymbols(member.SpanStart, name: member.Name.Identifier.ValueText)
                         .Any(s => SymbolEqualityComparer.Default.Equals(s.OriginalDefinition, symbol.OriginalDefinition)) && comparer.Equals(symbol,
                         model.GetSpeculativeSymbolInfo(original.SpanStart, replacement, SpeculativeBindingOption.BindAsExpression).Symbol)
-                        && !CapturesArgumentText(member))
+                        && !CapturesArgumentText(model, member))
                         edits[prefix] = ("", "this qualifiers removed");
                     break;
             }
@@ -150,7 +159,7 @@ internal static class StyleCleanupRule
                     n is AssignmentExpressionSyntax or ForEachVariableStatementSyntax),
                 _ => null
             };
-            if (scope is null || CapturesArgumentText(declaration))
+            if (scope is null || CapturesArgumentText(model, declaration))
                 return;
             var declarations = scope.DescendantNodes().OfType<DeclarationExpressionSyntax>().Where(d => !d.Type.IsVar).ToArray();
             if (declarations[0] != declaration)
@@ -180,21 +189,6 @@ internal static class StyleCleanupRule
                 TryVar(item.Type, model.GetTypeInfo(item.Type).Type);
         }
 
-        bool CapturesArgumentText(SyntaxNode node) => node.Ancestors().OfType<ArgumentSyntax>().Any(argument =>
-        {
-            if (model.GetOperation(argument) is not Microsoft.CodeAnalysis.Operations.IArgumentOperation { Parameter: { } parameter })
-                return false;
-            var parameters = parameter.ContainingSymbol switch
-            {
-                IMethodSymbol method => method.Parameters,
-                IPropertySymbol indexer => indexer.Parameters,
-                _ => []
-            };
-            return parameters.Any(p => p.GetAttributes().Any(attr =>
-                attr.AttributeClass?.ToDisplayString() == "System.Runtime.CompilerServices.CallerArgumentExpressionAttribute"
-                && attr.ConstructorArguments is [{ Value: string name }] && name == parameter.Name));
-        });
-
         void TryVar(TypeSyntax type, ITypeSymbol? inferred)
         {
             if (type.IsVar || inferred is null or { TypeKind: TypeKind.Error } || type.ContainsDiagnostics
@@ -207,4 +201,19 @@ internal static class StyleCleanupRule
                 edits[type.Span] = ("var", "declarations converted to var");
         }
     }
+
+    internal static bool CapturesArgumentText(SemanticModel model, SyntaxNode node) => node.Ancestors().OfType<ArgumentSyntax>().Any(argument =>
+    {
+        if (model.GetOperation(argument) is not Microsoft.CodeAnalysis.Operations.IArgumentOperation { Parameter: { } parameter })
+            return false;
+        var parameters = parameter.ContainingSymbol switch
+        {
+            IMethodSymbol method => method.Parameters,
+            IPropertySymbol indexer => indexer.Parameters,
+            _ => []
+        };
+        return parameters.Any(p => p.GetAttributes().Any(attr =>
+            attr.AttributeClass?.ToDisplayString() == "System.Runtime.CompilerServices.CallerArgumentExpressionAttribute"
+            && attr.ConstructorArguments is [{ Value: string name }] && name == parameter.Name));
+    });
 }

@@ -24,7 +24,7 @@ public class StyleCleanupTests
             """;
         var formatted = CSharpFormatter.Format(source);
         Assert.Contains("var c = new C()", formatted);
-        Assert.Contains("C target = new()", formatted);
+        Assert.Contains("var target = new C()", formatted);
         Assert.Contains("object boxed = 1", formatted);
         Assert.Contains("foreach (var ch", formatted);
         Assert.Contains("F(out var number)", formatted);

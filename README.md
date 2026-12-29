@@ -11,6 +11,11 @@ dotnet run --no-build --project src/Formatter -- path/to/Example.slnx
 dotnet run --no-build --project src/Formatter -- src/App/App.csproj tests/App.Tests/App.Tests.csproj
 ```
 
+Pass `--jobs 4` (or `--jobs=4`) to format up to four physical files concurrently.
+The default is one worker. Each file's target-framework passes run in sequence.
+After formatting, the command writes changes and prints results in file discovery
+order. Solution-wide renames run sequentially.
+
 The formatter evaluates each C# project's MSBuild `Compile` items for each
 declared target framework. A solution supplies its default configuration and
 platform mappings. Projects passed directly use their own defaults. Linked files
@@ -188,6 +193,12 @@ With fields and no callable members, properties go after the last
 field. Other members keep their relative order. As with full ordering, directives
 limit movement and initializer evaluation order takes precedence.
 
+For ordering, a static `System.ReadOnlySpan<T>` property whose getter directly
+returns `[...]`, `new[] { ... }`, or an explicitly typed array initializer belongs
+to the constants group. Property-only ordering leaves it with the other
+non-property members. A getter returning a cached array or a method call stays
+in the property group.
+
 Both ordering modes preserve existing gaps as properties move. The regular
 member-spacing rules then apply to the resulting order.
 
@@ -295,8 +306,11 @@ Created in [T3 Code](https://t3.codes).
 
 The formatter prefers `var` for initialized locals, loop variables, and
 `out` and deconstruction declarations when Roslyn can infer the same type.
-Explicit types remain where they supply a conversion or a target type, such as
-`object boxed = 1` or `Widget widget = new()`. The formatter also removes
+Before inferring `var`, the formatter expands target-typed creation in declarations,
+assignments, and member returns. A local `Widget widget = new();` becomes
+`var widget = new Widget();`. A field or auto-property keeps its declared type
+and gains the same explicit constructor call. Declarations such as `object boxed = 1;`
+keep the type that supplies their conversion. The formatter also removes
 redundant `this.` qualifiers and compiler-reported unused imports. It retains
 imports when compilation errors or inactive conditional code make usage uncertain.
 

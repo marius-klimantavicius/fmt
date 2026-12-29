@@ -5,6 +5,52 @@ namespace Formatter.Tests;
 public class MemberOrderingTests
 {
     [Theory]
+    [InlineData(MemberOrdering.All)]
+    [InlineData(MemberOrdering.Properties)]
+    public void OrdersOnlyArrayBackedStaticReadOnlySpanPropertiesAsConstants(MemberOrdering ordering)
+    {
+        const string prefix = "using System;\nusing Bytes = System.ReadOnlySpan<byte>;\nclass C\n{\n";
+        string[] members =
+        [
+            "    static readonly byte[] field = [];",
+            "    const int Size = 2;",
+            "    void Run() {}",
+            "    static ReadOnlySpan<byte> Collection => [1, 2];",
+            "    static ReadOnlySpan<byte> Cached => field;",
+            "    static Bytes Inferred => new[] { (byte)1 };",
+            "    ReadOnlySpan<byte> Instance => [1];",
+            "    static global::System.ReadOnlySpan<byte> Typed { get => (new byte[] { 1 }); }",
+            "    static int[] Array => [1];",
+            "    static Bytes Sized => new byte[Size];",
+            "    static Span<int> Mutable => new[] { 1 };",
+            "    static Bytes FromCall => new byte[] { 1 }.AsSpan();",
+            "    static Bytes Constructed => new Bytes(field);"
+        ];
+        int[] order = ordering == MemberOrdering.All
+            ? [1, 3, 5, 7, 0, 4, 6, 8, 9, 10, 11, 12, 2]
+            : [0, 1, 4, 6, 8, 9, 10, 11, 12, 2, 3, 5, 7];
+        var formatted = CSharpFormatter.Format(prefix + string.Join('\n', members) + "\n}", ordering);
+        Assert.Equal(order.Select(i => members[i]), formatted.Split('\n').Where(line => line.StartsWith("    ")));
+        Assert.Equal(formatted, CSharpFormatter.Format(formatted, ordering));
+    }
+
+    [Fact]
+    public void GathersOrdinaryPropertiesAfterSpanConstantsWhenThereIsNoMethodOrField()
+    {
+        const string source = "record R { int P => 1; static System.ReadOnlySpan<int> Data => [1]; }";
+        Assert.Equal("record R { static System.ReadOnlySpan<int> Data => [1]; int P => 1; }",
+            CSharpFormatter.Format(source, MemberOrdering.Properties));
+    }
+
+    [Fact]
+    public void KeepsUnrelatedTypesNamedReadOnlySpanInThePropertyGroup()
+    {
+        const string source = "class ReadOnlySpan<T> { public static implicit operator ReadOnlySpan<T>(T[] a) => new ReadOnlySpan<T>(); } "
+            + "class C { void M() {} static ReadOnlySpan<int> Data => new[] { 1 }; }";
+        Assert.Contains("class C { static ReadOnlySpan<int> Data => new[] { 1 };\n\nvoid M()", CSharpFormatter.Format(source, MemberOrdering.Properties));
+    }
+
+    [Theory]
     [InlineData("public int Z => 0; int a; C() {} int b; C(int x) {} protected int A => 1;",
         "int a;\n\npublic int Z => 0; protected int A => 1;\n\nC() {}\n\nint b;\n\nC(int x) {}")]
     [InlineData("int f; void Z() {} int P => 1; int b; void A() {}",

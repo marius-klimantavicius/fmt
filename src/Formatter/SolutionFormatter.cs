@@ -17,7 +17,9 @@ internal static class SolutionFormatter
 {
     private sealed record SourceContext(CSharpParseOptions ParseOptions, int CodePage, HashSet<string>? FixedTypes);
 
-    private sealed record FileEdit(string Path, byte[] Original, byte[] Formatted);
+    private sealed record FileEdit(string Path, byte[] Original, byte[] Formatted, FormattingStatistics Statistics);
+
+    private readonly record struct FileResult(bool IsGenerated, FileEdit? Edit = null);
 
     private sealed class SemanticEdits(IEqualityComparer<string> comparer)
     {
@@ -26,7 +28,7 @@ internal static class SolutionFormatter
         public RecordDeconstructorRule? Cleanup { get; set; }
     }
 
-    public static (int Changed, int Total) Format(string? solutionPath, IReadOnlyList<string> projectPaths, bool removeEligibleBraces, MemberOrdering ordering, bool removeUnusedDeconstructors, bool renamePrivateFields, bool renameParameters, bool renameInternalFields, TextWriter report, bool expandPrimaryConstructors = false)
+    public static (int Changed, int Total) Format(string? solutionPath, IReadOnlyList<string> projectPaths, bool removeEligibleBraces, MemberOrdering ordering, bool removeUnusedDeconstructors, bool renamePrivateFields, bool renameParameters, bool renameInternalFields, TextWriter report, bool expandPrimaryConstructors, int jobs)
     {
         Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
         using var projects = new ProjectCollection();
@@ -52,44 +54,43 @@ internal static class SolutionFormatter
             : null;
         var documents = new Lazy<ILookup<string, Document>>(() => ((renameSymbols || expandPrimaryConstructors ? semanticEdits!.Value.UpdatedSolution : solution.Value)?.Projects.SelectMany(p => p.Documents) ?? [])
             .Where(doc => doc.FilePath is not null).ToLookup(doc => PhysicalPath(doc.FilePath!), comparer));
-        var pending = renameSymbols ? new List<FileEdit>() : null;
-        var totals = new FormattingStatistics();
-        var pendingReports = renameSymbols ? new List<string>() : null;
-        int changed = 0;
-        int total = 0;
+        var inputs = files.ToArray();
+        var results = new FileResult[inputs.Length];
         try
         {
-            foreach (var (path, options) in files)
-            {
-                var statistics = new FormattingStatistics();
-                var result = FormatFile(path, options, removeEligibleBraces, ordering, renameSymbols, semanticEdits, pending, GetModels, statistics, expandPrimaryConstructors);
-                if (result is null)
-                    continue;
-                total++;
-                if (!result.Value)
-                    continue;
-
-                changed++;
-                totals.Include(statistics);
-                var message = $"Formatted {path} ({statistics})";
-                if (pendingReports is null)
-                    report.WriteLine(message);
-                else
-                    pendingReports.Add(message);
-            }
+            // Complete all reads before writing: Roslyn can load documents lazily
+            // while binding references in a different worker's file.
+            if (jobs == 1)
+                for (int i = 0; i < inputs.Length; i++)
+                    FormatAt(i);
+            else
+                Parallel.For(0, inputs.Length, new ParallelOptions { MaxDegreeOfParallelism = jobs }, FormatAt);
         }
         finally
         {
             workspace?.Dispose();
         }
-        if (pending is not null)
-            WriteRenameBatch(pending);
-        if (pendingReports is not null)
-            foreach (var message in pendingReports)
-                report.WriteLine(message);
-        if (changed > 0)
+
+        var edits = results.Select(result => result.Edit).OfType<FileEdit>().ToList();
+        if (renameSymbols)
+            WriteRenameBatch(edits);
+        var totals = new FormattingStatistics();
+        foreach (var edit in edits)
+        {
+            if (!renameSymbols)
+                WriteFile(edit.Path, edit.Original, edit.Formatted);
+            totals.Include(edit.Statistics);
+            report.WriteLine($"Formatted {edit.Path} ({edit.Statistics})");
+        }
+        if (edits.Count > 0)
             report.WriteLine($"Totals: {totals}");
-        return (changed, total);
+        return (edits.Count, results.Count(result => !result.IsGenerated));
+
+        void FormatAt(int index)
+        {
+            var (path, contexts) = inputs[index];
+            results[index] = FormatFile(path, contexts, removeEligibleBraces, ordering, renameSymbols, semanticEdits, GetModels, expandPrimaryConstructors);
+        }
 
         IReadOnlyList<SemanticModel> GetModels(SyntaxTree tree) => documents.Value[tree.FilePath]
             .Select(doc => doc.WithText(tree.GetText()).GetSemanticModelAsync().GetAwaiter().GetResult()!).ToArray();
@@ -333,8 +334,8 @@ internal static class SolutionFormatter
     private static Encoding SourceEncoding(int codePage) =>
         Encoding.GetEncoding(codePage, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback);
 
-    private static bool? FormatFile(string path, HashSet<SourceContext> contexts, bool removeEligibleBraces, MemberOrdering ordering, bool renameSymbols, Lazy<SemanticEdits>? semanticEdits,
-        List<FileEdit>? pending, Func<SyntaxTree, IReadOnlyList<SemanticModel>> getModels, FormattingStatistics statistics, bool expandPrimaryConstructors)
+    private static FileResult FormatFile(string path, HashSet<SourceContext> contexts, bool removeEligibleBraces, MemberOrdering ordering, bool renameSymbols, Lazy<SemanticEdits>? semanticEdits,
+        Func<SyntaxTree, IReadOnlyList<SemanticModel>> getModels, bool expandPrimaryConstructors)
     {
         var bytes = File.ReadAllBytes(path);
         var fallback = SourceEncoding(contexts.First().CodePage);
@@ -349,8 +350,9 @@ internal static class SolutionFormatter
             throw new IOException($"Cannot read {path} using {fallback.WebName}.", e);
         }
         if (contexts.Any(context => CSharpFormatter.IsAutoGenerated(original, context.ParseOptions)))
-            return null;
+            return new FileResult(IsGenerated: true);
 
+        var statistics = new FormattingStatistics();
         var fixedTypes = contexts.First().FixedTypes;
         if (ordering != MemberOrdering.None && contexts.Count > 1)
             fixedTypes = contexts.SelectMany(context => context.FixedTypes!).ToHashSet();
@@ -370,7 +372,7 @@ internal static class SolutionFormatter
         foreach (var context in contexts)
             formatted = CSharpFormatter.FormatSource(formatted, removeEligibleBraces, ordering, context.ParseOptions, fixedTypes, path, getModels, statistics);
         if (formatted == original)
-            return false;
+            return default;
 
         var encoding = reader.CurrentEncoding;
         var preamble = encoding.GetPreamble();
@@ -379,12 +381,8 @@ internal static class SolutionFormatter
             throw new IOException($"Cannot preserve the encoding of {path}.");
 
         var encoded = encoding.GetBytes(formatted);
-        var edit = new FileEdit(path, bytes, offset == 0 ? encoded : [.. bytes.AsSpan(0, offset), .. encoded]);
-        if (pending is null)
-            WriteFile(edit.Path, edit.Original, edit.Formatted);
-        else
-            pending.Add(edit);
-        return true;
+        var edit = new FileEdit(path, bytes, offset == 0 ? encoded : [.. bytes.AsSpan(0, offset), .. encoded], statistics);
+        return new FileResult(false, edit);
     }
 
     private static void WriteRenameBatch(List<FileEdit> edits)

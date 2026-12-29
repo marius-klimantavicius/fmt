@@ -82,6 +82,7 @@ public static class CSharpFormatter
     {
         var tree = CSharpSyntaxTree.ParseText(source, options, path);
         tree = VariableDeclarationRule.Split(tree, statistics);
+        tree = ExplicitObjectCreationRule.Apply(tree, getModels, statistics);
         while (true)
         {
             tree = VariableDeclarationRule.UseNumericVar(tree, getModels, statistics);
@@ -91,7 +92,7 @@ public static class CSharpFormatter
             tree = cleaned;
         }
         if (ordering != MemberOrdering.None)
-            tree = MemberOrderingRule.Apply(tree, fixedTypes, ordering, statistics);
+            tree = MemberOrderingRule.Apply(tree, fixedTypes, ordering, statistics, getModels);
         var layoutStatistics = statistics;
         ApplyLayout(ExpressionJoiningRule.SeparateConstraintClauses(tree), "constraint layout edits");
         if (removeEligibleBraces)

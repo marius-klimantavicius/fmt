@@ -7,6 +7,7 @@ const string usage = """
            Formatter [options] < input.cs
 
     Options:
+      --jobs N    Format up to N files concurrently (default 1)
       --remove-eligible-braces
       --order-members[=property|properties]
       --expand-primary-constructors
@@ -30,8 +31,22 @@ bool expandPrimaryConstructors = false;
 bool renamePrivateFields = false;
 bool renameInternalFields = false;
 bool renameParameters = false;
-foreach (var arg in args)
+int? jobs = null;
+for (var index = 0; index < args.Length; index++)
 {
+    var arg = args[index];
+    if (arg == "--jobs" || arg.StartsWith("--jobs=", StringComparison.Ordinal))
+    {
+        var value = arg == "--jobs" ? args.ElementAtOrDefault(++index) : arg["--jobs=".Length..];
+        if (jobs.HasValue || !int.TryParse(value, System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out var count) || count < 1)
+        {
+            Console.Error.WriteLine("Specify --jobs once with a positive integer.");
+            return 2;
+        }
+        jobs = count;
+        continue;
+    }
     if (arg == "--remove-eligible-braces" && !removeEligibleBraces)
         removeEligibleBraces = true;
     else if (arg == "--order-members" && ordering == MemberOrdering.None)
@@ -69,7 +84,7 @@ if (solutionPath is null && projectPaths.Count == 0)
 try
 {
     MSBuildLocator.RegisterDefaults();
-    var (changed, total) = SolutionFormatter.Format(solutionPath, projectPaths, removeEligibleBraces, ordering, removeUnusedDeconstructors, renamePrivateFields, renameParameters, renameInternalFields, Console.Out, expandPrimaryConstructors);
+    var (changed, total) = SolutionFormatter.Format(solutionPath, projectPaths, removeEligibleBraces, ordering, removeUnusedDeconstructors, renamePrivateFields, renameParameters, renameInternalFields, Console.Out, expandPrimaryConstructors, jobs ?? 1);
     Console.WriteLine($"Formatted {changed} of {total} C# files.");
     return 0;
 }
