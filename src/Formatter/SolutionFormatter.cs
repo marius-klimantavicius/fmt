@@ -28,7 +28,7 @@ internal static class SolutionFormatter
         public RecordDeconstructorRule? Cleanup { get; set; }
     }
 
-    public static (int Changed, int Total) Format(string? solutionPath, IReadOnlyList<string> projectPaths, bool removeEligibleBraces, MemberOrdering ordering, bool removeUnusedDeconstructors, bool renamePrivateFields, bool renameParameters, bool renameInternalFields, TextWriter report, bool expandPrimaryConstructors, int jobs)
+    public static (int Changed, int Total) Format(string? solutionPath, IReadOnlyList<string> projectPaths, bool removeEligibleBraces, MemberOrdering ordering, bool removeUnusedDeconstructors, bool renamePrivateFields, bool renameParameters, bool renameInternalFields, TextWriter report, bool expandPrimaryConstructors, int jobs, LeadingBreaks preserveLeading, bool preserveArgumentLines, bool preserveParameterLines)
     {
         Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
         using var projects = new ProjectCollection();
@@ -89,7 +89,7 @@ internal static class SolutionFormatter
         void FormatAt(int index)
         {
             var (path, contexts) = inputs[index];
-            results[index] = FormatFile(path, contexts, removeEligibleBraces, ordering, renameSymbols, semanticEdits, GetModels, expandPrimaryConstructors);
+            results[index] = FormatFile(path, contexts, removeEligibleBraces, ordering, renameSymbols, semanticEdits, GetModels, expandPrimaryConstructors, preserveLeading, preserveArgumentLines, preserveParameterLines);
         }
 
         IReadOnlyList<SemanticModel> GetModels(SyntaxTree tree) => documents.Value[tree.FilePath]
@@ -335,7 +335,7 @@ internal static class SolutionFormatter
         Encoding.GetEncoding(codePage, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback);
 
     private static FileResult FormatFile(string path, HashSet<SourceContext> contexts, bool removeEligibleBraces, MemberOrdering ordering, bool renameSymbols, Lazy<SemanticEdits>? semanticEdits,
-        Func<SyntaxTree, IReadOnlyList<SemanticModel>> getModels, bool expandPrimaryConstructors)
+        Func<SyntaxTree, IReadOnlyList<SemanticModel>> getModels, bool expandPrimaryConstructors, LeadingBreaks preserveLeading, bool preserveArgumentLines, bool preserveParameterLines)
     {
         var bytes = File.ReadAllBytes(path);
         var fallback = SourceEncoding(contexts.First().CodePage);
@@ -370,7 +370,7 @@ internal static class SolutionFormatter
             formatted = edits.Cleanup?.Apply(path, formatted, statistics) ?? formatted;
         }
         foreach (var context in contexts)
-            formatted = CSharpFormatter.FormatSource(formatted, removeEligibleBraces, ordering, context.ParseOptions, fixedTypes, path, getModels, statistics);
+            formatted = CSharpFormatter.FormatSource(formatted, removeEligibleBraces, ordering, context.ParseOptions, fixedTypes, path, getModels, statistics, preserveLeading, preserveArgumentLines, preserveParameterLines);
         if (formatted == original)
             return default;
 

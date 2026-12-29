@@ -5,6 +5,121 @@ namespace Formatter.Tests;
 public class ExpressionJoiningTests
 {
     [Theory]
+    [InlineData("{ 1, \"Other\" }", "{ 2, \"Unknown\" }", "{ 3, \"Trained\" }")]
+    [InlineData("[1] = \"Other\"", "[2] = \"Unknown\"", "[3] = \"Trained\"")]
+    public void KeepsDictionaryEntriesOnSeparateLines(string first, string second, string third)
+    {
+        const string header = "class C\r\n{\r\n\tstatic Dictionary<int, string> Levels =\r\n\t\tnew Dictionary<int, string>\r\n\t\t{\r\n";
+        const string indent = "\t\t\t";
+        const string end = ",\r\n\t\t};\r\n}";
+        var expected = header + indent + first + ",\r\n" + indent + second + ",\r\n" + indent + third + end;
+        Assert.Equal(expected, CSharpFormatter.Format(expected));
+        Assert.Equal(expected, CSharpFormatter.Format(header + indent + first + ", " + second + ", " + third + end));
+    }
+
+    [Theory]
+    [InlineData("var d = new D { { 1, 2 }, { 3, 4 } };")]
+    [InlineData("var d = new D { { 1, 2 }, { 3, 4 },\n    { 5, 6 } };")]
+    [InlineData("var d = new D\n{\n    { 1, 2 }, { 3, 4 } };")]
+    [InlineData("var keys = new D\n{\n    { 1, 2 }, { 3, 4 }\n}.Keys;")]
+    public void DictionaryWithSharedBraceLineCanStillJoin(string source)
+    {
+        Assert.DoesNotContain('\n', CSharpFormatter.Format(source));
+    }
+
+    [Theory]
+    [InlineData(LeadingBreaks.None, false, false)]
+    [InlineData(LeadingBreaks.Dot, true, false)]
+    [InlineData(LeadingBreaks.Bool, false, true)]
+    [InlineData(LeadingBreaks.Dot | LeadingBreaks.Bool, true, true)]
+    public void PreservesSelectedLeadingOperators(LeadingBreaks selection, bool dot, bool boolean)
+    {
+        const string chain = "Source()\n    .Run();";
+        const string condition = "return (a & b) != 0\n    || enabled\n    && ready;";
+        var expected = (dot ? chain : "Source().Run();") + "\n"
+            + (boolean ? condition : "return (a & b) != 0 || enabled && ready;");
+        var formatted = CSharpFormatter.Format(chain + "\n" + condition, selection);
+        Assert.Equal(expected, formatted);
+        Assert.Equal(expected, CSharpFormatter.Format(formatted, selection));
+    }
+
+    [Theory]
+    [InlineData("return a ||\n    b;", "return a\n    || b;")]
+    [InlineData("return a &&  \r\n\tb ||\r\n\r\n\tc;", "return a\r\n\t&& b\r\n\r\n\t|| c;")]
+    [InlineData("return a || // fallback\n    b;", "return a || // fallback\n    b;")]
+    [InlineData("return a ||\n#if EXTRA\n    b\n#else\n    c\n#endif\n;", "return a ||\n#if EXTRA\n    b\n#else\n    c\n#endif\n;")]
+    [InlineData("return a |\n    b;", "return a | b;")]
+    [InlineData("return a\n    | b;", "return a | b;")]
+    public void BooleanSelectionUsesLeadingLogicalOperators(string source, string expected)
+    {
+        var formatted = CSharpFormatter.Format(source, LeadingBreaks.Bool);
+        Assert.Equal(expected, formatted);
+        Assert.Equal(formatted, CSharpFormatter.Format(formatted, LeadingBreaks.Bool));
+    }
+
+    [Theory]
+    [InlineData("result = await Poll(\n    poll,\n    printer,\n    cancellationToken);", "result = await Poll(\n    poll,\n    printer,\n    cancellationToken);")]
+    [InlineData("result = await Poll(poll,\n    printer,\n    cancellationToken);", "result = await Poll(poll, printer, cancellationToken);")]
+    [InlineData("Poll(\n    poll, printer,\n    token);", "Poll(poll, printer, token);")]
+    [InlineData("Outer(Inner(\r\n\ta,\r\nb), c);", "Outer(Inner(\r\n\ta,\r\nb), c);")]
+    [InlineData("Call(\n    a +\n        b,\n    c\n);", "Call(\n    a + b,\n    c\n);")]
+    [InlineData("Call(\n    a);", "Call(\n    a);")]
+    [InlineData("var c = new C(\n    a,\n    b);", "var c = new C(\n    a,\n    b);")]
+    [InlineData("var c = new C(a,\n    b);", "var c = new C(a, b);")]
+    [InlineData("Use(new(\n    a,\n    b));", "Use(new(\n    a,\n    b));")]
+    [InlineData("class C : B { C() : base(\n    1,\n    2) {} }", "class C : B { C() : base(\n    1,\n    2) {} }")]
+    [InlineData("class C() : B(\n    1,\n    2);", "class C() : B(\n    1,\n    2);")]
+    public void PreservesArgumentLinesForCallsWithOneArgumentPerLine(string source, string expected)
+    {
+        var formatted = CSharpFormatter.Format(source, preserveArgumentLines: true);
+        Assert.Equal(expected, formatted);
+        Assert.Equal(formatted, CSharpFormatter.Format(formatted, preserveArgumentLines: true));
+    }
+
+    [Theory]
+    [InlineData("void M(\n    int a,\n    int b\n) {}", "void M(\n    int a,\n    int b\n) {}")]
+    [InlineData("class C { C(\n    int a) {} }", "class C { C(\n    int a) {} }")]
+    [InlineData("void M(int a,\n    int b) {}", "void M(int a, int b) {}")]
+    [InlineData("void M(\n    int a, int b) {}", "void M(int a, int b) {}")]
+    [InlineData("M(\n    a,\n    b);", "M(a, b);")]
+    [InlineData("Use((\n    int x,\n    int y) => x + y);", "Use((\n    int x,\n    int y) => x + y);")]
+    public void PreservesParameterLinesIndependentlyOfArgumentLines(string source, string expected)
+    {
+        Assert.Equal(expected, CSharpFormatter.Format(source, preserveParameterLines: true));
+        Assert.Equal(expected, CSharpFormatter.Format(expected, preserveParameterLines: true));
+    }
+
+    [Theory]
+    [InlineData("var q = query\r\n\t.Where(x => x > 0)\r\n\t.OrderBy(x => x.Id);")]
+    [InlineData("await Fetch()\n    .ConfigureAwait(false);")]
+    public void PreservesBreaksBeforeLeadingDotsWhenEnabled(string source)
+    {
+        Assert.Equal(source, CSharpFormatter.Format(source, preserveLeadingDots: true));
+        Assert.DoesNotContain('\n', CSharpFormatter.Format(source));
+    }
+
+    [Fact]
+    public void JoinsInsideFluentCallsWhileKeepingTheChainLayout()
+    {
+        const string source = """
+            builder.Services.AddHttpClient<Service>()
+                .ConfigurePrimaryHttpMessageHandler(_ => new Handler
+                {
+                    Validate = Handler.Validate,
+                })
+                .ConfigureHttpClient((sp, client) =>
+                {
+                    var config = sp.Get<Config>();
+                    client.Timeout = Get(
+                        config);
+                });
+            """;
+        var expected = source.Replace("Get(\n            config)", "Get(config)");
+        Assert.Equal(expected, CSharpFormatter.Format(source, preserveLeadingDots: true));
+        Assert.Equal(expected, CSharpFormatter.Format(expected, preserveLeadingDots: true));
+    }
+
+    [Theory]
     [InlineData("var n = a*\n   -b\n   +c;", "var n = a * -b + c;")]
     [InlineData("var n = a +\n    +b;", "var n = a + +b;")]
     [InlineData("var q = query\n    .Where(x => x > 0)\n    .ToArray();", "var q = query.Where(x => x > 0).ToArray();")]

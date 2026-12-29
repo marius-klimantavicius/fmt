@@ -6,9 +6,17 @@ using Microsoft.CodeAnalysis.Text;
 
 namespace Formatter;
 
+[Flags]
+public enum LeadingBreaks
+{
+    None = 0,
+    Dot = 1,
+    Bool = 2
+}
+
 internal readonly record struct ExpressionLine(TextSpan Span, string? IndentAfterRemoval = null, bool RemovesOpeningBrace = false, SyntaxToken BodyArrow = default);
 
-internal sealed class ExpressionJoiningRule(SyntaxTree tree)
+internal sealed class ExpressionJoiningRule(SyntaxTree tree, LeadingBreaks preserveLeading, bool preserveArgumentLines, bool preserveParameterLines)
 {
     private const int NormalWidth = 225;
     private const int UnbracedWidth = 240;
@@ -17,9 +25,9 @@ internal sealed class ExpressionJoiningRule(SyntaxTree tree)
     private HashSet<int>? followedBySpace;
     private readonly Dictionary<SyntaxNode, bool> itemsOnSeparateLines = new();
 
-    public static SyntaxTree Apply(SyntaxTree tree, bool removeBraces, FormattingStatistics? statistics)
+    public static SyntaxTree Apply(SyntaxTree tree, bool removeBraces, FormattingStatistics? statistics, LeadingBreaks preserveLeading, bool preserveArgumentLines, bool preserveParameterLines)
     {
-        var rule = new ExpressionJoiningRule(tree);
+        var rule = new ExpressionJoiningRule(tree, preserveLeading, preserveArgumentLines, preserveParameterLines);
         var changes = rule.Joins(rule.ExpressionSpans(), NormalWidth);
         if (changes.Count > 0)
             return rule.ApplyChecked(changes, statistics);
@@ -48,6 +56,31 @@ internal sealed class ExpressionJoiningRule(SyntaxTree tree)
             return tree;
         statistics?.Add("expression joins", accepted.Count);
         return result;
+    }
+
+    public static SourceText MoveTrailingBooleanOperators(SyntaxTree tree)
+    {
+        var text = tree.GetText();
+        var changes = new List<TextChange>();
+        foreach (var op in tree.GetRoot().DescendantTokens())
+        {
+            if (op.Kind() is not (SyntaxKind.AmpersandAmpersandToken or SyntaxKind.BarBarToken)
+                || op.Parent is not BinaryExpressionSyntax binary || binary.ContainsDiagnostics)
+                continue;
+            var line = text.Lines.GetLineFromPosition(op.SpanStart);
+            var right = binary.Right.GetFirstToken();
+            if (text.Lines.IndexOf(binary.Left.Span.End) != line.LineNumber || right.SpanStart < line.EndIncludingLineBreak
+                || op.TrailingTrivia.Concat(right.LeadingTrivia).Any(t => !t.IsKind(SyntaxKind.WhitespaceTrivia) && !t.IsKind(SyntaxKind.EndOfLineTrivia)))
+                continue;
+
+            int start = op.SpanStart;
+            while (start > line.Start && text[start - 1] is ' ' or '\t')
+                start--;
+            // Keep the original line endings, blank lines, and operand indentation.
+            var gap = text.ToString(TextSpan.FromBounds(line.End, right.SpanStart));
+            changes.Add(new(TextSpan.FromBounds(start, right.SpanStart), gap + op.Text + " "));
+        }
+        return text.WithChanges(changes);
     }
 
     private IEnumerable<ExpressionLine> ExpressionSpans()
@@ -253,7 +286,8 @@ internal sealed class ExpressionJoiningRule(SyntaxTree tree)
             if (next.RawKind == 0)
                 return null;
             bool sameLine = text.Lines.IndexOf(token.Span.End) == text.Lines.IndexOf(next.SpanStart);
-            if (!sameLine && (PreservesListBreak(token, beforeToken: false) || PreservesListBreak(next, beforeToken: true)
+            if (!sameLine && (PreservesLeadingBreak(next)
+                || PreservesListBreak(token, beforeToken: false) || PreservesListBreak(next, beforeToken: true)
                 || PreservesWhenBreak(token) || PreservesConditionalBreak(token) || PreservesConditionalBreak(next)))
                 return null;
             bool normalize = !sameLine || IsOperator(token) || IsOperator(next);
@@ -280,6 +314,13 @@ internal sealed class ExpressionJoiningRule(SyntaxTree tree)
         string joined = builder.ToString();
         return Columns(text.ToString(suffix), Columns(joined, prefixColumns)) <= limit ? joined : null;
     }
+
+    private bool PreservesLeadingBreak(SyntaxToken token) => token.Kind() switch
+    {
+        SyntaxKind.DotToken => preserveLeading.HasFlag(LeadingBreaks.Dot),
+        SyntaxKind.AmpersandAmpersandToken or SyntaxKind.BarBarToken => preserveLeading.HasFlag(LeadingBreaks.Bool),
+        _ => false
+    };
 
     private bool PreservesConditionalBreak(SyntaxToken token)
     {
@@ -320,7 +361,9 @@ internal sealed class ExpressionJoiningRule(SyntaxTree tree)
     private bool PreservesListBreak(SyntaxToken token, bool beforeToken)
     {
         if (token.Kind() is not (SyntaxKind.OpenBraceToken or SyntaxKind.CommaToken)
-            && !(beforeToken && token.IsKind(SyntaxKind.CloseBraceToken)))
+            && !(beforeToken && token.IsKind(SyntaxKind.CloseBraceToken))
+            && !((preserveArgumentLines || preserveParameterLines) && token.IsKind(beforeToken ? SyntaxKind.CloseParenToken : SyntaxKind.OpenParenToken))
+            && !(preserveParameterLines && token.IsKind(beforeToken ? SyntaxKind.CloseBracketToken : SyntaxKind.OpenBracketToken)))
             return false;
 
         var owner = token.Parent;
@@ -331,9 +374,19 @@ internal sealed class ExpressionJoiningRule(SyntaxTree tree)
 
         switch (owner)
         {
+            case InitializerExpressionSyntax dictionary when ObjectInitializerRule.IsDictionaryInitializer(dictionary):
+                separate = OnSeparateLines(dictionary.Expressions);
+                break;
             case InitializerExpressionSyntax initializer when initializer.Kind() is SyntaxKind.ObjectInitializerExpression or SyntaxKind.WithInitializerExpression:
             case AnonymousObjectCreationExpressionSyntax:
                 return true;
+            case ArgumentListSyntax { Parent: InvocationExpressionSyntax or BaseObjectCreationExpressionSyntax
+                or ConstructorInitializerSyntax or PrimaryConstructorBaseTypeSyntax } call when preserveArgumentLines:
+                separate = StartsBelowDelimiter(call.OpenParenToken, call.Arguments);
+                break;
+            case BaseParameterListSyntax list when preserveParameterLines:
+                separate = StartsBelowDelimiter(list.GetFirstToken(), list.Parameters);
+                break;
             case SwitchExpressionSyntax selection:
                 separate = OnSeparateLines(selection.Arms);
                 break;
@@ -343,6 +396,9 @@ internal sealed class ExpressionJoiningRule(SyntaxTree tree)
         itemsOnSeparateLines.Add(owner, separate);
         return separate;
     }
+
+    private bool StartsBelowDelimiter<T>(SyntaxToken delimiter, SeparatedSyntaxList<T> items) where T : SyntaxNode =>
+        items.Count > 0 && text.Lines.IndexOf(delimiter.Span.End) < text.Lines.IndexOf(items[0].SpanStart) && OnSeparateLines(items);
 
     private bool OnSeparateLines<T>(SeparatedSyntaxList<T> members) where T : SyntaxNode
     {

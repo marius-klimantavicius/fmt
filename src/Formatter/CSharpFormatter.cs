@@ -36,13 +36,47 @@ public static class CSharpFormatter
         bool renamePrivateFields, bool renameParameters, bool renameInternalFields) =>
         Format(source, ordering, removeEligibleBraces, removeUnusedDeconstructors, renamePrivateFields, renameParameters, renameInternalFields, false);
 
+    public static string Format(string source, bool removeEligibleBraces, bool orderMembers, bool removeUnusedDeconstructors,
+        bool renamePrivateFields, bool renameParameters, bool renameInternalFields, bool expandPrimaryConstructors) =>
+        Format(source, removeEligibleBraces, orderMembers, removeUnusedDeconstructors, renamePrivateFields, renameParameters, renameInternalFields, expandPrimaryConstructors, false);
+
+    public static string Format(string source, MemberOrdering ordering, bool removeEligibleBraces, bool removeUnusedDeconstructors,
+        bool renamePrivateFields, bool renameParameters, bool renameInternalFields, bool expandPrimaryConstructors) =>
+        Format(source, ordering, removeEligibleBraces, removeUnusedDeconstructors, renamePrivateFields, renameParameters, renameInternalFields, expandPrimaryConstructors, false);
+
+    public static string Format(string source, bool removeEligibleBraces, bool orderMembers, bool removeUnusedDeconstructors,
+        bool renamePrivateFields, bool renameParameters, bool renameInternalFields, bool expandPrimaryConstructors, bool preserveLeadingDots) =>
+        Format(source, removeEligibleBraces, orderMembers, removeUnusedDeconstructors, renamePrivateFields, renameParameters, renameInternalFields, expandPrimaryConstructors, preserveLeadingDots, false);
+
+    public static string Format(string source, MemberOrdering ordering, bool removeEligibleBraces, bool removeUnusedDeconstructors,
+        bool renamePrivateFields, bool renameParameters, bool renameInternalFields, bool expandPrimaryConstructors, bool preserveLeadingDots) =>
+        Format(source, ordering, removeEligibleBraces, removeUnusedDeconstructors, renamePrivateFields, renameParameters, renameInternalFields, expandPrimaryConstructors, preserveLeadingDots, false);
+
+    public static string Format(string source, bool removeEligibleBraces, bool orderMembers, bool removeUnusedDeconstructors,
+        bool renamePrivateFields, bool renameParameters, bool renameInternalFields, bool expandPrimaryConstructors, bool preserveLeadingDots, bool preserveArgumentLines) =>
+        Format(source, removeEligibleBraces, orderMembers, removeUnusedDeconstructors, renamePrivateFields, renameParameters, renameInternalFields, expandPrimaryConstructors, preserveLeadingDots, preserveArgumentLines, false);
+
+    public static string Format(string source, MemberOrdering ordering, bool removeEligibleBraces, bool removeUnusedDeconstructors,
+        bool renamePrivateFields, bool renameParameters, bool renameInternalFields, bool expandPrimaryConstructors, bool preserveLeadingDots, bool preserveArgumentLines) =>
+        Format(source, ordering, removeEligibleBraces, removeUnusedDeconstructors, renamePrivateFields, renameParameters, renameInternalFields, expandPrimaryConstructors, preserveLeadingDots, preserveArgumentLines, false);
+
+    public static string Format(string source, LeadingBreaks preserveLeading, MemberOrdering ordering, bool removeEligibleBraces, bool removeUnusedDeconstructors,
+        bool renamePrivateFields, bool renameParameters, bool renameInternalFields, bool expandPrimaryConstructors, bool preserveArgumentLines) =>
+        Format(source, preserveLeading, ordering, removeEligibleBraces, removeUnusedDeconstructors, renamePrivateFields, renameParameters, renameInternalFields, expandPrimaryConstructors, preserveArgumentLines, false);
+
     public static string Format(string source, bool removeEligibleBraces = false, bool orderMembers = false, bool removeUnusedDeconstructors = false,
-        bool renamePrivateFields = false, bool renameParameters = false, bool renameInternalFields = false, bool expandPrimaryConstructors = false) =>
+        bool renamePrivateFields = false, bool renameParameters = false, bool renameInternalFields = false, bool expandPrimaryConstructors = false, bool preserveLeadingDots = false, bool preserveArgumentLines = false, bool preserveParameterLines = false) =>
         Format(source, orderMembers ? MemberOrdering.All : MemberOrdering.None, removeEligibleBraces, removeUnusedDeconstructors,
-            renamePrivateFields, renameParameters, renameInternalFields, expandPrimaryConstructors);
+            renamePrivateFields, renameParameters, renameInternalFields, expandPrimaryConstructors, preserveLeadingDots, preserveArgumentLines, preserveParameterLines);
 
     public static string Format(string source, MemberOrdering ordering, bool removeEligibleBraces = false, bool removeUnusedDeconstructors = false,
-        bool renamePrivateFields = false, bool renameParameters = false, bool renameInternalFields = false, bool expandPrimaryConstructors = false)
+        bool renamePrivateFields = false, bool renameParameters = false, bool renameInternalFields = false, bool expandPrimaryConstructors = false, bool preserveLeadingDots = false, bool preserveArgumentLines = false, bool preserveParameterLines = false) =>
+        Format(source, preserveLeadingDots ? LeadingBreaks.Dot : LeadingBreaks.None, ordering, removeEligibleBraces, removeUnusedDeconstructors,
+            renamePrivateFields, renameParameters, renameInternalFields, expandPrimaryConstructors, preserveArgumentLines, preserveParameterLines);
+
+    public static string Format(string source, LeadingBreaks preserveLeading, MemberOrdering ordering = MemberOrdering.None,
+        bool removeEligibleBraces = false, bool removeUnusedDeconstructors = false, bool renamePrivateFields = false,
+        bool renameParameters = false, bool renameInternalFields = false, bool expandPrimaryConstructors = false, bool preserveArgumentLines = false, bool preserveParameterLines = false)
     {
         if (IsAutoGenerated(source, CSharpParseOptions.Default))
             return source;
@@ -55,7 +89,7 @@ public static class CSharpFormatter
             source = SymbolNaming.RenameSingleSourceAsync(source, renamePrivateFields, renameInternalFields, renameParameters).GetAwaiter().GetResult();
         if (removeUnusedDeconstructors)
             source = RecordDeconstructorRule.CleanSingleSource(source);
-        return FormatSource(source, removeEligibleBraces, ordering, CSharpParseOptions.Default);
+        return FormatSource(source, removeEligibleBraces, ordering, CSharpParseOptions.Default, preserveLeading: preserveLeading, preserveArgumentLines: preserveArgumentLines, preserveParameterLines: preserveParameterLines);
     }
 
     internal static bool IsAutoGenerated(string source, CSharpParseOptions options)
@@ -78,7 +112,7 @@ public static class CSharpFormatter
     }
 
     internal static string FormatSource(string source, bool removeEligibleBraces, MemberOrdering ordering, CSharpParseOptions options, HashSet<string>? fixedTypes = null,
-        string path = "", Func<SyntaxTree, IReadOnlyList<SemanticModel>>? getModels = null, FormattingStatistics? statistics = null)
+        string path = "", Func<SyntaxTree, IReadOnlyList<SemanticModel>>? getModels = null, FormattingStatistics? statistics = null, LeadingBreaks preserveLeading = LeadingBreaks.None, bool preserveArgumentLines = false, bool preserveParameterLines = false)
     {
         var tree = CSharpSyntaxTree.ParseText(source, options, path);
         tree = VariableDeclarationRule.Split(tree, statistics);
@@ -94,6 +128,8 @@ public static class CSharpFormatter
         if (ordering != MemberOrdering.None)
             tree = MemberOrderingRule.Apply(tree, fixedTypes, ordering, statistics, getModels);
         var layoutStatistics = statistics;
+        if (preserveLeading.HasFlag(LeadingBreaks.Bool))
+            ApplyLayout(ExpressionJoiningRule.MoveTrailingBooleanOperators(tree), "boolean operators moved");
         ApplyLayout(ExpressionJoiningRule.SeparateConstraintClauses(tree), "constraint layout edits");
         if (removeEligibleBraces)
             tree = tree.WithChangedText(BracingRule.RemoveEligibleBraces(tree, statistics));
@@ -106,7 +142,7 @@ public static class CSharpFormatter
             ApplyLayout(StatementSpacingRule.BeforeVarGroups(tree), "blank lines inserted");
             while (true)
             {
-                var joined = ExpressionJoiningRule.Apply(tree, removeEligibleBraces, layoutStatistics);
+                var joined = ExpressionJoiningRule.Apply(tree, removeEligibleBraces, layoutStatistics, preserveLeading, preserveArgumentLines, preserveParameterLines);
                 if (joined == tree)
                     break;
                 tree = joined;

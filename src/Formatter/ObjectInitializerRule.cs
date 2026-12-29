@@ -7,6 +7,16 @@ namespace Formatter;
 
 internal static class ObjectInitializerRule
 {
+    internal static bool IsDictionaryInitializer(InitializerExpressionSyntax initializer) =>
+        initializer.Expressions.Count > 0 && initializer.Kind() switch
+        {
+            SyntaxKind.CollectionInitializerExpression => initializer.Expressions.All(entry =>
+                entry is InitializerExpressionSyntax { Expressions.Count: 2 } pair && pair.IsKind(SyntaxKind.ComplexElementInitializerExpression)),
+            SyntaxKind.ObjectInitializerExpression => initializer.Expressions.All(entry =>
+                entry is AssignmentExpressionSyntax { Left: ImplicitElementAccessSyntax }),
+            _ => false
+        };
+
     public static SourceText Apply(SyntaxTree tree)
     {
         var text = tree.GetText();
@@ -15,6 +25,9 @@ internal static class ObjectInitializerRule
         {
             switch (node)
             {
+                case InitializerExpressionSyntax dictionary when IsDictionaryInitializer(dictionary):
+                    SplitDictionaryEntries(dictionary);
+                    break;
                 case InitializerExpressionSyntax initializer when initializer.Kind() is SyntaxKind.ObjectInitializerExpression or SyntaxKind.WithInitializerExpression:
                     var owner = initializer.Parent!;
                     var header = owner is WithExpressionSyntax withExpression ? withExpression.WithKeyword : owner.GetFirstToken();
@@ -26,6 +39,33 @@ internal static class ObjectInitializerRule
             }
         }
         return text.WithChanges(changes);
+
+        void SplitDictionaryEntries(InitializerExpressionSyntax initializer)
+        {
+            if (initializer.Expressions.Count < 2 || initializer.ContainsDiagnostics)
+                return;
+            var open = initializer.OpenBraceToken;
+            var close = initializer.CloseBraceToken;
+            var openLine = text.Lines.GetLineFromPosition(open.SpanStart);
+            var closeLine = text.Lines.GetLineFromPosition(close.SpanStart);
+            if (openLine.ToString().Trim() != "{" || close.SpanStart - closeLine.Start != ExpressionJoiningRule.LeadingIndent(closeLine).Length)
+                return;
+
+            // Allow trailing delimiters such as "};" and "}),", but no other code on the closing line.
+            for (var next = close.GetNextToken(); next.RawKind != 0 && next.SpanStart < closeLine.End; next = next.GetNextToken())
+                if (next.Kind() is not (SyntaxKind.SemicolonToken or SyntaxKind.CommaToken or SyntaxKind.CloseParenToken or SyntaxKind.CloseBracketToken))
+                    return;
+
+            var entries = initializer.Expressions;
+            for (int i = 1; i < entries.Count; i++)
+            {
+                if (text.Lines.IndexOf(entries[i - 1].Span.End) == text.Lines.IndexOf(entries[i].SpanStart))
+                {
+                    var previousLine = text.Lines.GetLineFromPosition(entries[i - 1].SpanStart);
+                    StartLine(entries[i].GetFirstToken(), ExpressionJoiningRule.LeadingIndent(previousLine));
+                }
+            }
+        }
 
         void Layout<T>(SyntaxToken header, SyntaxToken open, SeparatedSyntaxList<T> members, SyntaxToken close) where T : SyntaxNode
         {

@@ -37,6 +37,32 @@ To format a single source stream and write the result to standard output, run
 dotnet run --no-build --project src/Formatter < Example.cs
 ```
 
+## Saving options in `.formatterconfig`
+
+Place `.formatterconfig` beside your `.sln` or `.slnx`, or in a parent directory.
+The formatter searches upward from the solution and loads the first file it finds.
+For project paths, the search starts in their closest shared directory. For
+standard input, it starts in the current working directory.
+
+Use one option per line.
+
+```ini
+# Formatting defaults
+jobs = 4
+order-members = properties
+preserve-leading = dot,bool
+preserve-argument-lines = true
+preserve-parameter-lines = true
+```
+
+All formatting options from `--help` also work in CLI spelling, such as
+`--jobs 4` or `--preserve-leading=dot,bool`, on separate lines. A bare boolean
+flag enables it. Blank lines and `#` comments are ignored.
+
+Command-line values override the corresponding settings for one run. For
+example, `Formatter MySolution.sln --preserve-leading=none --jobs 2`
+uses two workers and allows the formatter to join dot-prefixed lines.
+
 ## Excluding projects from formatting
 
 In a `.slnx` file, add the following properties inside each project you want
@@ -228,15 +254,39 @@ evaluation order of field, property, and event initializers.
 
 ## Expression line length
 
+Use `--preserve-leading=dot` for line breaks before a leading `.` in a fluent
+chain (including `.ConfigureAwait(false)`), or `--preserve-leading=bool` for
+breaks before `&&` and `||`. With `bool`, a trailing `&&` or `||` moves to the
+start of the next operand’s line, retaining its indentation. Comments and
+preprocessor directives between the operator and operand stay in place.
+Select both with `--preserve-leading=dot,bool`.
+A command-line selection replaces the configured list for that run.
+`none` clears the selection and is the default. The older
+`--preserve-leading-dots` spelling still selects `dot`.
+
+Pass `--preserve-argument-lines` to keep the line breaks between method or constructor
+arguments when the first argument starts below the opening parenthesis and each
+subsequent argument starts below the previous one. Calls with an argument on
+the opening line or two arguments on the same line follow the usual width rules.
+
+Pass `--preserve-parameter-lines` to apply the same rule to declaration parameters.
+For example, a method whose first parameter starts below `(` and whose remaining
+parameters each start on a new line keeps those breaks. The two options are independent.
+
 Wrapped expressions are joined when the resulting physical line fits in 225
 columns. The measurement includes indentation, punctuation, and trailing comments.
-Tab stops are four columns apart. For example, `first &&` followed by `second`
+Tab stops are four columns apart. By default, `first &&` followed by `second`
 on the next line becomes `first && second`.
 
 A ternary keeps its existing line breaks when its condition, true arm, and
 false arm each occupy one line and all three are on different lines. Either
 `?` or `:` can lead or end a line. If an operand spans multiple lines or
 two operands share a line, the usual joining rules apply.
+
+Dictionary initializers keep existing line breaks between entries when each entry
+occupies its own line. When the outer braces are on their own lines, entries
+that share a line are split. This applies to both `{ key, value }` and
+`[key] = value` entries.
 
 Object initializers can stay compact when the type, constructor arguments,
 and initializer list share a line. Otherwise, the braces go on separate
@@ -254,7 +304,7 @@ starts on a later line than `when`. With `when (`, the first token inside the
 parentheses determines the layout. If it shares the line with `when`, the
 usual 225-column rule applies.
 
-A wrapped `.ConfigureAwait(false)` joins the final line of its receiver when
+By default, a wrapped `.ConfigureAwait(false)` joins the final line of its receiver when
 that line fits within 225 columns, even when the call contains a multiline lambda.
 
 Method signatures take priority over expression bodies. Wrapped parameters are

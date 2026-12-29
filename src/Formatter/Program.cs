@@ -6,8 +6,14 @@ const string usage = """
            Formatter <project.csproj> [<project.csproj> ...] [options]
            Formatter [options] < input.cs
 
+    Defaults come from the nearest .formatterconfig in the input directory or its ancestors.
+    Command-line options override file settings.
+
     Options:
       --jobs N    Format up to N files concurrently (default 1)
+      --preserve-parameter-lines Keep one parameter per line in declarations already laid out that way
+      --preserve-argument-lines  Keep one argument per line in method and constructor calls already laid out that way
+      --preserve-leading=dot,bool    Keep breaks before the selected leading operators (. or &&/||)
       --remove-eligible-braces
       --order-members[=property|properties]
       --expand-primary-constructors
@@ -24,45 +30,16 @@ if (args is ["--help"] or ["-h"])
 
 string? solutionPath = null;
 var projectPaths = new List<string>();
-bool removeEligibleBraces = false;
-var ordering = MemberOrdering.None;
-bool removeUnusedDeconstructors = false;
-bool expandPrimaryConstructors = false;
-bool renamePrivateFields = false;
-bool renameInternalFields = false;
-bool renameParameters = false;
-int? jobs = null;
+var commandOptions = new List<string>();
 for (var index = 0; index < args.Length; index++)
 {
     var arg = args[index];
-    if (arg == "--jobs" || arg.StartsWith("--jobs=", StringComparison.Ordinal))
+    if (arg.StartsWith("--", StringComparison.Ordinal))
     {
-        var value = arg == "--jobs" ? args.ElementAtOrDefault(++index) : arg["--jobs=".Length..];
-        if (jobs.HasValue || !int.TryParse(value, System.Globalization.NumberStyles.None,
-                System.Globalization.CultureInfo.InvariantCulture, out var count) || count < 1)
-        {
-            Console.Error.WriteLine("Specify --jobs once with a positive integer.");
-            return 2;
-        }
-        jobs = count;
-        continue;
+        if (arg is "--jobs" or "--preserve-leading" && index + 1 < args.Length)
+            arg += "=" + args[++index];
+        commandOptions.Add(arg[2..]);
     }
-    if (arg == "--remove-eligible-braces" && !removeEligibleBraces)
-        removeEligibleBraces = true;
-    else if (arg == "--order-members" && ordering == MemberOrdering.None)
-        ordering = MemberOrdering.All;
-    else if (arg is "--order-members=property" or "--order-members=properties" && ordering == MemberOrdering.None)
-        ordering = MemberOrdering.Properties;
-    else if (arg == "--expand-primary-constructors" && !expandPrimaryConstructors)
-        expandPrimaryConstructors = true;
-    else if (arg == "--remove-unused-deconstructors" && !removeUnusedDeconstructors)
-        removeUnusedDeconstructors = true;
-    else if (arg == "--rename-private-fields" && !renamePrivateFields)
-        renamePrivateFields = true;
-    else if (arg == "--rename-internal-fields" && !renameInternalFields)
-        renameInternalFields = true;
-    else if (arg == "--rename-parameters" && !renameParameters)
-        renameParameters = true;
     else if (solutionPath is null && arg.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase))
         projectPaths.Add(arg);
     else if (solutionPath is null && projectPaths.Count == 0 && (arg.EndsWith(".sln", StringComparison.OrdinalIgnoreCase)
@@ -75,18 +52,28 @@ for (var index = 0; index < args.Length; index++)
     }
 }
 
-if (solutionPath is null && projectPaths.Count == 0)
-{
-    Console.Write(CSharpFormatter.Format(Console.In.ReadToEnd(), ordering, removeEligibleBraces, removeUnusedDeconstructors, renamePrivateFields, renameParameters, renameInternalFields, expandPrimaryConstructors));
-    return 0;
-}
-
 try
 {
+    var options = FormatterOptions.Load(solutionPath, projectPaths, commandOptions);
+    if (solutionPath is null && projectPaths.Count == 0)
+    {
+        Console.Write(CSharpFormatter.Format(Console.In.ReadToEnd(), options.PreserveLeading, options.Ordering, options.RemoveEligibleBraces, options.RemoveUnusedDeconstructors,
+            options.RenamePrivateFields, options.RenameParameters, options.RenameInternalFields, options.ExpandPrimaryConstructors,
+            options.PreserveArgumentLines, options.PreserveParameterLines));
+        return 0;
+    }
+
     MSBuildLocator.RegisterDefaults();
-    var (changed, total) = SolutionFormatter.Format(solutionPath, projectPaths, removeEligibleBraces, ordering, removeUnusedDeconstructors, renamePrivateFields, renameParameters, renameInternalFields, Console.Out, expandPrimaryConstructors, jobs ?? 1);
+    var (changed, total) = SolutionFormatter.Format(solutionPath, projectPaths, options.RemoveEligibleBraces, options.Ordering,
+        options.RemoveUnusedDeconstructors, options.RenamePrivateFields, options.RenameParameters, options.RenameInternalFields,
+        Console.Out, options.ExpandPrimaryConstructors, options.Jobs, options.PreserveLeading, options.PreserveArgumentLines, options.PreserveParameterLines);
     Console.WriteLine($"Formatted {changed} of {total} C# files.");
     return 0;
+}
+catch (FormatException e)
+{
+    Console.Error.WriteLine(e.Message);
+    return 2;
 }
 catch (Exception e)
 {
